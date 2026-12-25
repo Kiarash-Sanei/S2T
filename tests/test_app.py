@@ -116,6 +116,11 @@ class Desktop(unittest.TestCase):
             patch = mock.patch.object(target, name, value)
             patch.start()
             self.addCleanup(patch.stop)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        patch = mock.patch.dict(os.environ, XDG_DATA_HOME=folder.name)
+        patch.start()
+        self.addCleanup(patch.stop)
         self.window = self.module.Window(self.app)
         self.window.present()
         self.addCleanup(self.window.destroy)
@@ -143,7 +148,7 @@ class Desktop(unittest.TestCase):
     def begin(self, *scripts):
         streams = [Stream(speaker, ["bash", "-c", script], live=script == ENDLESS)
                    for speaker, script in zip(("Me", "Them"), scripts)]
-        self.window.start(lambda: streams)
+        self.window.start(lambda: streams, "both")
 
     def finished_session(self, *scripts):
         self.begin(*scripts)
@@ -205,8 +210,41 @@ class Desktop(unittest.TestCase):
         self.wait(lambda: self.window.state == "idle")
         self.assertEqual(self.text(), f"{ENGLISH}\n")
 
-    def test_start_over_asks_first(self):
+    def test_history_brings_a_session_back(self):
+        self.finished_session(SPEECH, SPEECH)
+        window = self.window
+        view = window.views[window.document.rows[0].id]
+        view.cells["second"].emit("clicked")
+        view.edit_button.emit("clicked")
+        view.editor.get_buffer().set_text("A <b>corrected</b> & saved sentence")
+        view.close_editor(keep=True)
+        text, first = self.text(), window.recorder.id
+        self.assertFalse(window._is_at_risk())
+
         self.finished_session(SPEECH)
+        self.assertNotEqual(self.text(), text)
+        window.show_history()
+        self.shot("7-history")
+        self.assertEqual(len(window.history_rows), 2)
+        window.history_rows[first][0].emit("activated")
+        self.assertEqual(self.text(), text)
+        self.assertEqual(len(window.views), 4)
+
+        # Changes to an old transcript are saved too.
+        window._columns["second"][1].emit("clicked")
+        self.assertEqual(window.history.load(first).default, "second")
+
+        window._confirm = lambda title, text, action, then: then()
+        window.show_history()
+        window.history_rows[first][1].emit("clicked")
+        self.assertIsNone(window.history.load(first))
+        self.assertTrue(window._is_at_risk())
+        self.settle()
+
+    def test_start_over_asks_first_without_history(self):
+        self.window.keep_history.set_active(False)
+        self.finished_session(SPEECH)
+        self.assertEqual(self.window.history.sessions(), [])
         self.window._confirm = mock.Mock()
         self.window.main_button.emit("clicked")
         self.window._confirm.assert_called_once()
@@ -218,7 +256,7 @@ class Desktop(unittest.TestCase):
         def no_device():
             raise CaptureError("no mic audio device found")
 
-        self.window.start(no_device)
+        self.window.start(no_device, "mic")
         self.wait(lambda: self.window._alert.called)
         self.assertIn("no mic", self.window._alert.call_args[0][1])
         self.assertEqual(self.window.state, "idle")

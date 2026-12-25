@@ -9,7 +9,8 @@ import queue
 import time
 import unicodedata
 
-from .board import Board, Row, clock, is_rtl
+from .board import Document, Row, clock, is_rtl
+from .history import History, Recorder
 from .live import LiveSession
 from .meter import meter
 
@@ -60,7 +61,7 @@ def fit(text: str, width: int, rtl: bool = False) -> str:
     return padding + text if rtl else text + padding
 
 
-class ScreenBoard(Board):
+class ScreenBoard(Document):
     """A board that can draw itself as lines of text."""
 
     def column_width(self, width: int) -> int:
@@ -107,7 +108,8 @@ class ScreenBoard(Board):
 
 
 class Screen:
-    def __init__(self, window, session: LiveSession, stacked: bool, note: str):
+    def __init__(self, window, session: LiveSession, stacked: bool, note: str,
+                 history: History | None, source: str, language: str):
         self._window = window
         self._session = session
         self._note = note
@@ -116,6 +118,7 @@ class Screen:
         self._above = 0  # lines scrolled up from the newest; 0 follows the speech
         self._total = 0
         self.board = ScreenBoard(session.labels)
+        self.recorder = Recorder(history, self.board, source, language)
         self.stopping = False
         self._styles = self._make_styles()
 
@@ -158,7 +161,9 @@ class Screen:
     def _read_results(self) -> bool:
         with contextlib.suppress(queue.Empty):
             while (result := self._session.get(timeout=0)) is not None:
-                self.board.add(result)
+                row = self.board.add(result)
+                if result.final:
+                    self.recorder.save([row])
             return True
         return False
 
@@ -231,12 +236,13 @@ class Screen:
         self._window.refresh()
 
 
-def show(session: LiveSession, stacked: bool, note: str = "") -> tuple[Board, bool]:
-    """Run the screen; return everything heard and whether the session finished."""
+def show(session: LiveSession, stacked: bool, note: str, history: History | None,
+         source: str, language: str) -> tuple[Screen, bool]:
+    """Run the screen; return it and whether the session finished."""
     locale.setlocale(locale.LC_ALL, "")  # curses needs it to write Persian
 
     def main(window):
-        screen = Screen(window, session, stacked, note)
-        return screen.board, screen.run()
+        screen = Screen(window, session, stacked, note, history, source, language)
+        return screen, screen.run()
 
     return curses.wrapper(main)

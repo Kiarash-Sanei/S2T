@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import queue
 import signal
+import sqlite3
 import threading
 import time
 from pathlib import Path
@@ -18,11 +19,14 @@ from gi.repository import Adw, Gdk, Gio, GLib, GLibUnix, Gtk, Pango  # noqa: E40
 from .board import Document, Row, clock, is_rtl  # noqa: E402
 from .capture import CaptureError, file_stream, list_devices, live_stream  # noqa: E402
 from .engines import ENGINES, EngineError  # noqa: E402
+from .history import LANGUAGE_NAMES, History, Recorder, picks_text  # noqa: E402
 from .live import LiveSession, memory_warning  # noqa: E402
 from .meter import METER_FLOOR_DB  # noqa: E402
 
 SOURCES = (("Microphone and system", ("mic", "system")), ("Microphone", ("mic",)),
            ("System audio", ("system",)), ("File…", ()))
+SOURCE_NAMES = {"both": "Microphone and system", "mic": "Microphone",
+                "system": "System audio"}  # as saved; a file is saved by its name
 LANGUAGES = (("Auto", None), ("English", "en"), ("فارسی", "fa"))
 
 CSS = """
@@ -130,7 +134,7 @@ class UtteranceView(Gtk.Box):
         self.close_editor(keep=True)
         self._document.pick(self._row, name)
         self.refresh()
-        self._changed()
+        self._changed(self._row)
 
     def _on_press(self, _gesture, presses: int, _x, _y, name: str) -> None:
         if presses == 2 and self._document.chosen(self._row) == name:
@@ -152,13 +156,13 @@ class UtteranceView(Gtk.Box):
             buffer = self.editor.get_buffer()
             self._document.edit(self._row, buffer.get_text(*buffer.get_bounds(), False))
             self.refresh()
-            self._changed()
+            self._changed(self._row)
 
     def _on_restore(self, _button) -> None:
         self.close_editor(keep=False)
         self._document.edit(self._row, None)
         self.refresh()
-        self._changed()
+        self._changed(self._row)
 
     def _on_key(self, _controller, key: int, _code, state) -> bool:
         if key == Gdk.KEY_Escape:
@@ -177,6 +181,13 @@ class Window(Adw.ApplicationWindow):
         self.state = "idle"  # then loading, listening, finishing, and idle again
         self.document: Document | None = None
         self.session: LiveSession | None = None
+        self.recorder: Recorder | None = None
+        self.history: History | None = None
+        self._history_problem = ""
+        try:
+            self.history = History()
+        except (sqlite3.Error, OSError) as exc:
+            self._history_problem = str(exc)
         self.views: dict[int, UtteranceView] = {}
         self._closing = False
         self._follow = True
@@ -186,6 +197,8 @@ class Window(Adw.ApplicationWindow):
         self._build()
         self._set_state("idle")
         self.connect("close-request", self._on_close)
+        if self._history_problem:
+            self._toast(f"Transcripts are not saved: {self._history_problem}")
 
     # Building the window
 
@@ -201,6 +214,11 @@ class Window(Adw.ApplicationWindow):
         for widget in (self.main_button, self.source, self.language):
             header.pack_start(widget)
         header.pack_end(self.settings)
+        self.history_button = Gtk.Button(icon_name="document-open-recent-symbolic",
+                                         tooltip_text="Past transcripts",
+                                         visible=self.history is not None)
+        self.history_button.connect("clicked", lambda _: self.show_history())
+        header.pack_end(self.history_button)
         self._status = Gtk.Label(css_classes=["dim-label", "numeric"])
         self._spinner = Adw.Spinner(visible=False)
         self._level_box = Gtk.Box(spacing=8)
@@ -275,6 +293,13 @@ class Window(Adw.ApplicationWindow):
             self._problems[name] = problem
             box.append(check)
             box.append(problem)
+        if self.history is not None:
+            keep = Gtk.CheckButton(label="Save transcripts in the history", margin_top=8,
+                                   active=self.history.enabled,
+                                   tooltip_text="Only on this computer, without the audio")
+            keep.connect("toggled", self._on_keep_history)
+            box.append(keep)
+            self.keep_history = keep
         popover = Gtk.Popover(child=box)
         popover.connect("show", lambda _: self._refresh_settings())
         return popover
@@ -327,7 +352,7 @@ class Window(Adw.ApplicationWindow):
         self.main_button.set_child(Adw.ButtonContent(label=text, icon_name=icon))
         self.main_button.set_css_classes([style])
         self.main_button.set_sensitive(state != "loading")
-        for widget in (self.source, self.language, self.settings):
+        for widget in (self.source, self.language, self.settings, self.history_button):
             widget.set_sensitive(state == "idle")
         self._spinner.set_visible(state in ("loading", "finishing"))
         self._level_box.set_visible(state == "listening")
@@ -347,11 +372,8 @@ class Window(Adw.ApplicationWindow):
 
     def _on_main_button(self, _button) -> None:
         if self.state == "idle":
-            if self.document and self.document.unsaved:
-                self._confirm("Start over?", "The current transcript is not exported and "
-                              "will be lost.", "Start over", self._choose_source)
-            else:
-                self._choose_source()
+            self._finish_edits()
+            self._unless_lost("Start over?", "Start over", self._choose_source)
         elif self.state == "listening":
             self._set_state("finishing")
             self.session.stop()
@@ -359,12 +381,25 @@ class Window(Adw.ApplicationWindow):
             self.main_button.set_sensitive(False)
             threading.Thread(target=self.session.close, daemon=True).start()
 
+    def _is_at_risk(self) -> bool:
+        """Whether there is text that is neither exported nor in the history."""
+        return (self.document is not None and self.document.unsaved
+                and not self.recorder.is_keeping)
+
+    def _unless_lost(self, title: str, action: str, then) -> None:
+        if self._is_at_risk():
+            self._confirm(title, "The current transcript is not exported and will be lost.",
+                          action, then)
+        else:
+            then()
+
     def _choose_source(self) -> None:
         kinds = SOURCES[self.source.get_selected()][1]
         if kinds:
+            source = "both" if len(kinds) == 2 else kinds[0]
             chosen = {k: names[choice.get_selected()]
                       for k, (choice, names) in self._devices.items()}
-            self.start(lambda: [live_stream(k, chosen[k]) for k in kinds])
+            self.start(lambda: [live_stream(k, chosen[k]) for k in kinds], source)
             return
 
         def opened(dialog, answer):
@@ -375,16 +410,17 @@ class Window(Adw.ApplicationWindow):
             if path is None:
                 self._alert("Cannot open the file", "Choose a file on this computer.")
             else:
-                self.start(lambda: [file_stream(path)])
+                self.start(lambda: [file_stream(path)], Path(path).name)
 
         Gtk.FileDialog(title="Choose audio or video").open(self, None, opened)
 
-    def start(self, make_streams) -> None:
+    def start(self, make_streams, source: str) -> None:
         engines = [ENGINES[n]() for n, check in self.engines.items() if check.get_active()]
         if not engines:
             self._alert("No engine chosen", "Choose at least one engine in the settings.")
             return
         language = LANGUAGES[self.language.get_selected()][1]
+        self._about = (source, language or "auto")
         self._set_document(None)
         self._set_state("loading")
 
@@ -417,12 +453,15 @@ class Window(Adw.ApplicationWindow):
             return
         for name, why in session.failed.items():
             self._toast(f"{name} is not running: {why}")
-        self._set_document(Document(session.labels))
+        document = Document(session.labels)
+        self._set_document(document, tuple(session.levels))
+        history = self.history if self.history and self.history.enabled else None
+        self.recorder = Recorder(history, document, *self._about)
         self._begin = time.monotonic()
         self._set_state("listening")
         GLib.timeout_add(100, self._poll)
 
-    def _set_document(self, document: Document | None) -> None:
+    def _set_document(self, document: Document | None, speakers: tuple[str, ...] = ()) -> None:
         self.document = document
         self.views = {}
         self._columns = {}
@@ -446,7 +485,7 @@ class Window(Adw.ApplicationWindow):
             self._headings.append(column)
             self._columns[name] = (title, use)
         self._refresh_columns()
-        for speaker in self.session.levels:
+        for speaker in speakers:
             bar = Gtk.LevelBar(valign=Gtk.Align.CENTER, width_request=70)
             self._level_box.append(Gtk.Label(label=speaker, css_classes=["caption"]))
             self._level_box.append(bar)
@@ -457,6 +496,7 @@ class Window(Adw.ApplicationWindow):
         if self._closing:
             return False
         changed: dict[int, Row] = {}
+        finals: dict[int, Row] = {}
         ended = False
         try:
             for _ in range(200):  # at most, to keep the window responsive
@@ -466,10 +506,13 @@ class Window(Adw.ApplicationWindow):
                     break
                 row = self.document.add(result)
                 changed[row.id] = row
+                if result.final:
+                    finals[row.id] = row
         except queue.Empty:
             pass
         for row in changed.values():
             self._show_row(row)
+        self._save(list(finals.values()))
         if changed:
             self._refresh_columns()
             self._refresh_transcript()
@@ -485,7 +528,7 @@ class Window(Adw.ApplicationWindow):
         if view := self.views.get(row.id):
             view.refresh()
             return
-        view = UtteranceView(self.document, row, self._refresh_transcript)
+        view = UtteranceView(self.document, row, self._on_row_changed)
         place = self.document.rows.index(row)
         before = self.views[self.document.rows[place - 1].id] if place else None
         self._list.insert_child_after(view, before)
@@ -504,10 +547,21 @@ class Window(Adw.ApplicationWindow):
         elif not self.document.rows:
             self._toast("No speech was heard")
 
+    def _save(self, rows: list[Row]) -> None:
+        if rows and self.recorder.is_keeping:
+            self.recorder.save(rows)
+            if self.recorder.problem:
+                self._toast(f"No longer saved in the history: {self.recorder.problem}")
+
     # The transcript
+
+    def _on_row_changed(self, row: Row) -> None:
+        self._save([row])
+        self._refresh_transcript()
 
     def _on_use_for_all(self, _button, name: str) -> None:
         self.document.use_for_all(name)
+        self._save(self.document.rows)
         for view in self.views.values():
             view.refresh()
         self._refresh_columns()
@@ -571,6 +625,88 @@ class Window(Adw.ApplicationWindow):
         self.document.unsaved = False
         self._toast(f"Saved {path.name}")
 
+    # Past transcripts
+
+    def _on_keep_history(self, button: Gtk.CheckButton) -> None:
+        try:
+            self.history.enabled = button.get_active()
+        except sqlite3.Error as exc:
+            self._toast(f"Could not change the history: {exc}")
+
+    def show_history(self) -> None:
+        self._finish_edits()
+        try:
+            sessions, picks = self.history.sessions(), self.history.picks()
+        except sqlite3.Error as exc:
+            self._alert("Cannot read the history", str(exc))
+            return
+        page = Adw.PreferencesPage()
+        if picks:
+            group = Adw.PreferencesGroup(
+                title="Your picks",
+                description="Of the sentences where you clicked or edited a version")
+            for line in picks_text(picks):
+                language, shares = line.split(": ", 1)
+                group.add(Adw.ActionRow(title=language, subtitle=shares))
+            page.add(group)
+        group = Adw.PreferencesGroup(title="Transcripts")
+        page.add(group)
+        dialog = Adw.Dialog(title="History", content_width=620, content_height=560)
+        self.history_rows: dict[int, tuple[Adw.ActionRow, Gtk.Button]] = {}
+        for s in sessions:
+            sentences = "1 sentence" if s.sentences == 1 else f"{s.sentences} sentences"
+            about = (f"{s.started:%d %B %Y, %H:%M}  ·  {SOURCE_NAMES.get(s.source, s.source)}"
+                     f"  ·  {LANGUAGE_NAMES.get(s.language, s.language)}  ·  {sentences}")
+            row = Adw.ActionRow(use_markup=False, title_lines=1, activatable=True)
+            row.set_title(s.preview or "(no speech found)")
+            row.set_subtitle(about)
+            delete = Gtk.Button(icon_name="user-trash-symbolic", valign=Gtk.Align.CENTER,
+                                css_classes=["flat"], tooltip_text="Delete")
+            row.add_suffix(delete)
+            row.connect("activated", self._on_open_session, s.id, dialog)
+            delete.connect("clicked", self._on_delete_session, s.id, group, row)
+            group.add(row)
+            self.history_rows[s.id] = (row, delete)
+        if not sessions:
+            group.set_description("Nothing here yet.")
+        view = Adw.ToolbarView(content=page)
+        view.add_top_bar(Adw.HeaderBar())
+        dialog.set_child(view)
+        dialog.present(self)
+
+    def _on_open_session(self, _row, id: int, dialog: Adw.Dialog) -> None:
+        dialog.close()
+        self._unless_lost("Open another transcript?", "Open", lambda: self.open_session(id))
+
+    def open_session(self, id: int) -> None:
+        try:
+            document = self.history.load(id)
+        except sqlite3.Error as exc:
+            self._alert("Cannot open the transcript", str(exc))
+            return
+        if document is None:
+            self._toast("This transcript was deleted")
+            return
+        self._set_document(document)
+        self.recorder = Recorder(self.history, document, "", "", id)
+        for row in document.rows:
+            self._show_row(row)
+        self._refresh_transcript()
+
+    def _on_delete_session(self, _button, id: int, group, row) -> None:
+        def delete():
+            try:
+                self.history.delete(id)
+            except sqlite3.Error as exc:
+                self._toast(f"Could not delete: {exc}")
+                return
+            group.remove(row)
+            if self.recorder and self.recorder.id == id:
+                self.recorder.stop()  # it is still open here, but no longer saved
+                self.document.unsaved = True
+
+        self._confirm("Delete this transcript?", "It cannot be brought back.", "Delete", delete)
+
     # Following new text, unless the user scrolled up
 
     def _on_scrolled(self, position: Gtk.Adjustment) -> None:
@@ -585,10 +721,15 @@ class Window(Adw.ApplicationWindow):
     # Closing
 
     def _on_close(self, _window) -> bool:
-        if self.state != "idle" or (self.document and self.document.unsaved):
-            self._confirm("Close S2T?", "The current transcript is not exported and will "
-                          "be lost." if self.document else "The engines are still loading.",
-                          "Close", self.shut_down)
+        self._finish_edits()
+        if self.state != "idle" or self._is_at_risk():
+            if self.state == "loading":
+                text = "The engines are still loading."
+            elif self._is_at_risk():
+                text = "The current transcript is not exported and will be lost."
+            else:
+                text = "What was not transcribed yet will be lost."
+            self._confirm("Close S2T?", text, "Close", self.shut_down)
             return True
         return False
 

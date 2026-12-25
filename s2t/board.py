@@ -121,6 +121,20 @@ class Document(Board):
     def is_edited(self, row: Row, label: str) -> bool:
         return (row.id, label) in self._edits
 
+    def edit_of(self, row: Row, label: str) -> str | None:
+        return self._edits.get((row.id, label))
+
+    def picked(self, row: Row) -> str | None:
+        """The version the user picked by hand, if any."""
+        return self._picks.get(row.id)
+
+    def restore(self, row: Row, label: str, picked: bool, edit: str | None) -> None:
+        """Bring back what the user did in an earlier session."""
+        if picked:
+            self._picks[row.id] = label
+        if edit is not None:
+            self._edits[row.id, label] = edit
+
     def pick(self, row: Row, label: str) -> None:
         self._picks[row.id] = label
         self.unsaved = True

@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import argparse
+import sqlite3
 import sys
 import time
 import wave
 from datetime import datetime
 from pathlib import Path
 
-from .board import clock
+from .board import Document, clock
 from .capture import (
     RATE,
     SAMPLE_BYTES,
@@ -23,6 +24,7 @@ from .capture import (
     live_stream,
 )
 from .engines import ENGINES, EngineError
+from .history import LANGUAGE_NAMES, History, Recorder, picks_text
 from .live import LiveSession, Result, gpu_memory, memory_warning
 from .meter import METER_FLOOR_DB, meter
 from .models import ALL, SETUP_HINT, models_dir
@@ -181,6 +183,7 @@ def cmd_live(args: argparse.Namespace) -> int:
     if warning := memory_warning(engines, language):
         print(f"warning: {warning}", file=sys.stderr)
 
+    history = None if args.no_history else open_history()
     print("Loading the engines...", flush=True)
     with LiveSession(engines, language, streams) as session:
         for name, why in session.failed.items():
@@ -188,37 +191,58 @@ def cmd_live(args: argparse.Namespace) -> int:
         if memory := gpu_memory():
             print(f"GPU memory in use: {memory[0]} of {memory[1]} MB")
         if sys.stdout.isatty() and sys.stdin.isatty() and not args.plain:
-            finished = live_screen(session, args, language)
+            finished = live_screen(session, args, history)
         else:
-            finished = live_plain(session)
+            finished = live_plain(session, args, history)
         if session.capture_error:
             raise session.capture_error
     return 0 if finished else 130
 
 
-def live_screen(session: LiveSession, args: argparse.Namespace, language: str | None) -> bool:
+def open_history() -> History | None:
+    """The history if it can and may be used; not having it stops nothing."""
+    try:
+        history = History()
+        return history if history.enabled else None
+    except (sqlite3.Error, OSError) as exc:
+        print(f"warning: this will not be in the history: {exc}", file=sys.stderr)
+        return None
+
+
+def report(recorder: Recorder) -> None:
+    if recorder.problem:
+        print(f"warning: the history is not complete: {recorder.problem}", file=sys.stderr)
+    elif recorder.id is not None:
+        print(f"\nSaved in the history as {recorder.id}.")
+
+
+def live_screen(session: LiveSession, args: argparse.Namespace,
+                history: History | None) -> bool:
     # Terminals reorder right-to-left text over the whole line, which would mix up
     # columns next to each other. So use columns only when no Persian is expected.
-    stacked = args.layout == "lines" or (args.layout is None and language != "en")
+    stacked = args.layout == "lines" or (args.layout is None and args.lang != "en")
     note = args.lang
     if session.failed:
         note += f"  not running: {', '.join(session.failed)}"
-    board, finished = show(session, stacked, note)
+    screen, finished = show(session, stacked, note, history, args.source, args.lang)
     # The screen is gone now, so leave the text in the terminal.
-    for row in board.rows:
+    for row in screen.board.rows:
         results = [row.results[x] for x in session.labels
                    if x in row.results and row.results[x].final]
         if results:
             print_utterance(results)
     if not finished:
         print("\nStopped without the last results.")
+    report(screen.recorder)
     return finished
 
 
-def live_plain(session: LiveSession) -> bool:
+def live_plain(session: LiveSession, args: argparse.Namespace,
+               history: History | None) -> bool:
     """Print each utterance once every engine is done with it."""
     print("Listening. Press Ctrl+C to stop.", flush=True)
-    waiting: dict[int, dict[str, Result]] = {}
+    document = Document(session.labels)
+    recorder = Recorder(history, document, args.source, args.lang)
     stopping = False
     while True:
         try:
@@ -226,19 +250,45 @@ def live_plain(session: LiveSession) -> bool:
         except KeyboardInterrupt:
             if stopping:
                 print("\nStopped without the last results.")
+                report(recorder)
                 return False
             stopping = True
             session.stop()
             print("\nFinishing. Press Ctrl+C again to quit now.", flush=True)
             continue
         if result is None:
+            report(recorder)
             return True
         if result.final:
-            results = waiting.setdefault(result.utterance, {})
-            results[result.label] = result
-            if len(results) == len(session.labels):
-                print_utterance([results[label] for label in session.labels])
-                del waiting[result.utterance]
+            row = document.add(result)
+            recorder.save([row])
+            if len(row.results) == len(session.labels):
+                print_utterance([row.results[label] for label in session.labels])
+
+
+def cmd_history(args: argparse.Namespace) -> int:
+    try:
+        history = History()
+        if args.id is not None:
+            document = history.load(args.id)
+            if document is None:
+                raise EngineError(f"there is no session {args.id} in the history")
+            print(document.to_srt() if args.srt else document.to_txt(), end="")
+            return 0
+        sessions, picks = history.sessions(), history.picks()
+    except (sqlite3.Error, OSError) as exc:
+        raise EngineError(f"cannot read the history: {exc}") from exc
+    for s in sessions:
+        preview = s.preview if len(s.preview) <= 50 else f"{s.preview[:49]}…"
+        print(f"{s.id:>5}  {s.started:%Y-%m-%d %H:%M}  {s.source}, "
+              f"{LANGUAGE_NAMES.get(s.language, s.language)}, sentences: {s.sentences}  {preview}")
+    if not sessions:
+        print("The history is empty.")
+    if picks:
+        print("\nPicked by hand")
+        for line in picks_text(picks):
+            print(f"  {line}")
+    return 0
 
 
 def cmd_app(args: argparse.Namespace) -> int:
@@ -303,7 +353,14 @@ def build_parser() -> argparse.ArgumentParser:
                            "for --lang en, otherwise lines)")
     live.add_argument("--plain", action="store_true",
                       help="print finished sentences instead of the full screen")
+    live.add_argument("--no-history", action="store_true",
+                      help="do not save this session in the history")
     live.set_defaults(run=cmd_live)
+
+    history = commands.add_parser("history", help="show past transcripts")
+    history.add_argument("id", type=int, nargs="?", help="print this session's transcript")
+    history.add_argument("--srt", action="store_true", help="print it as subtitles")
+    history.set_defaults(run=cmd_history)
 
     app = commands.add_parser("app", help="open the desktop app")
     app.set_defaults(run=cmd_app)

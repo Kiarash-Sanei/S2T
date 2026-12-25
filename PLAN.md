@@ -5,7 +5,7 @@ engines on the same audio and shows their outputs side by side so you can pick t
 best one. It uses no cloud APIs and no tokens.
 
 > Status: milestones 1 (audio capture), 2 (engines on a file), 3 (live),
-> 4 (terminal screen) and 5 (desktop app) are written.
+> 4 (terminal screen), 5 (desktop app) and 6 (history, launcher) are all written.
 > The engines are tested only with stand-ins: no packages or models are installed yet.
 
 ## Target machine
@@ -103,8 +103,10 @@ S2T/
     board.py        results per sentence, picks, edits, transcript
     app.py          GTK desktop app
     tui.py          terminal screen
+    history.py      past transcripts and pick statistics (SQLite)
     models.py       where the models are, and whether they are present
     cli.py
+  data/             app menu entry and icon
   scripts/setup.sh  installs and downloads everything
   models/           git-ignored
 ```
@@ -116,4 +118,4 @@ S2T/
 3. ✅ Live segmenter, with the engines running in parallel and VRAM checked
 4. ✅ Terminal live UI
 5. ✅ Desktop app: comparison table, picking, editing, export
-6. History, `.desktop` launcher
+6. ✅ History, `.desktop` launcher

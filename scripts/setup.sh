@@ -94,6 +94,17 @@ setup_python() {
     "$ROOT/.venv/bin/python" -m pip install --quiet --editable "$ROOT[$extras]"
 }
 
+setup_launcher() { # an entry in the app menu
+    local share=${XDG_DATA_HOME:-$HOME/.local/share} id=local.s2t.App
+    echo "Adding S2T to the app menu"
+    mkdir -p "$share/applications" "$share/icons/hicolor/scalable/apps"
+    cp "$ROOT/data/$id.svg" "$share/icons/hicolor/scalable/apps/$id.svg"
+    # In this file a % has to be doubled.
+    while IFS= read -r line; do
+        printf '%s\n' "${line//@S2T@/"${ROOT//\%/%%}/.venv/bin/s2t"}"
+    done <"$ROOT/data/$id.desktop" >"$share/applications/$id.desktop"
+}
+
 setup_whisper_cpp() {
     local source=$ROOT/vendor/whisper.cpp
     if [[ -x $source/build/bin/whisper-server ]]; then
@@ -173,6 +184,7 @@ echo "This will set up: ${wanted[*]}"
 if (( ${#missing[@]} )); then echo "  System packages (asks for your password): ${missing[*]}"; fi
 if wants faster-whisper; then size="about 700 MB"; else size="under 50 MB"; fi
 echo "  Python packages in .venv: $size the first time"
+echo "  S2T in the app menu"
 if wants whisper.cpp; then echo "  whisper.cpp: downloaded and built in vendor/"; fi
 if (( ${#todo[@]} )); then
     echo "  Models: $((download / 1000000)) MB to download into $DIR"
@@ -194,6 +206,7 @@ if (( ${#missing[@]} )); then
     sudo apt-get install -y "${missing[@]}"
 fi
 setup_python
+setup_launcher
 if wants whisper.cpp; then setup_whisper_cpp; fi
 for item in "${todo[@]}"; do
     IFS='|' read -r path bytes checksum url <<<"$item"

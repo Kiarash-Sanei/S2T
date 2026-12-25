@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=S2T
+Comment=Speech to text in English and Persian, on this computer
+Comment[fa]=تبدیل گفتار به متن فارسی و انگلیسی، روی همین رایانه
+Exec="@S2T@" app
+Icon=local.s2t.App
+Terminal=false
+Categories=AudioVideo;Audio;
+Keywords=speech;text;transcribe;dictation;subtitles;گفتار;متن;زیرنویس;
+StartupNotify=true

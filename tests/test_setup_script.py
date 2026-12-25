@@ -8,6 +8,7 @@ import hashlib
 import io
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -84,8 +85,9 @@ class Setup(unittest.TestCase):
         text, count = re.subn(r'FILES="\n.*?\n"', f'FILES="\n{table}\n"',
                               SCRIPT.read_text(), flags=re.S)
         self.assertEqual(count, 1)
-        root = Path(folder.name) / "my project"
+        root = Path(folder.name) / "my 100% R&D project"
         (root / "scripts").mkdir(parents=True)
+        shutil.copytree(SCRIPT.parent.parent / "data", root / "data")
         self.root = root
         self.script = root / "scripts/setup.sh"
         self.script.write_text(text)
@@ -101,7 +103,7 @@ class Setup(unittest.TestCase):
     def run_script(self, *args, **extra):
         env = {**os.environ, "S2T_MODELS": str(self.models), "no_proxy": "127.0.0.1",
                "PATH": f"{self.bin}:{os.environ['PATH']}", "LOG": str(self.log),
-               "MISSING": "", "COMMIT": self.commit, **extra}
+               "XDG_DATA_HOME": str(self.root.parent / "share"), "MISSING": "", "COMMIT": self.commit, **extra}
         return subprocess.run(["bash", str(self.script), *args], env=env, text=True,
                               stdin=subprocess.DEVNULL, capture_output=True, timeout=50)
 
@@ -148,6 +150,18 @@ class Setup(unittest.TestCase):
         self.log.write_text("")
         self.assertEqual(self.run_script("--yes", "--no-models").returncode, 0)
         self.assertNotRegex(self.log.read_text(), "sudo|-m venv|clone|cmake -S")
+
+    def test_app_menu_entry(self):
+        self.assertEqual(self.run_script("--yes", "--no-models").returncode, 0)
+        share = self.root.parent / "share"
+        entry = share / "applications/local.s2t.App.desktop"
+        self.assertTrue((share / "icons/hicolor/scalable/apps/local.s2t.App.svg").is_file())
+        path = str(self.root).replace("%", "%%")
+        self.assertIn(f'Exec="{path}/.venv/bin/s2t" app\n', entry.read_text())
+        if shutil.which("desktop-file-validate"):
+            check = subprocess.run(["desktop-file-validate", str(entry)],
+                                   capture_output=True, text=True)
+            self.assertEqual((check.returncode, check.stdout), (0, ""))
 
     def test_only_what_a_part_needs(self):
         self.assertEqual(self.run_script("--yes", "vosk-en", MISSING="glslc").returncode, 0)

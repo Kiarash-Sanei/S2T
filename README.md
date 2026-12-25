@@ -19,6 +19,8 @@ Run the setup below first. Without it, `devices` and `record` already work as
 .venv/bin/s2t record --source system   # only what the computer is playing
 .venv/bin/s2t live                     # transcribe Me and Them as you speak
 .venv/bin/s2t live --source system --lang fa --engine faster-whisper
+.venv/bin/s2t history                  # past transcripts and your picks
+.venv/bin/s2t history 3 --srt          # print one of them
 .venv/bin/s2t models                   # which models and engines are ready
 .venv/bin/s2t file talk.mp3            # transcribe with every engine
 .venv/bin/s2t file talk.mp3 --lang fa --out talk.srt   # and save each result
@@ -37,9 +39,21 @@ then press Start. Each sentence is a row with every engine's version next to eac
 - Double-click the chosen version, or press the pencil, to correct it. Ctrl+Enter keeps
   the change and Escape drops it. An empty text leaves the sentence out.
 - The transcript at the bottom is made of your choices. Copy it, or export it as `.srt`
-  or `.txt` (Ctrl+S). It is not saved anywhere until you do.
+  or `.txt` (Ctrl+S).
 
 Devices and engines are under the gear button.
+
+### History
+
+Transcripts are saved sentence by sentence, with every engine's version, your picks and
+your corrections. The clock button in the app opens them again. It also shows which
+engine you pick most for each language, counting only sentences where you clicked or
+edited a version.
+
+The history stays on this computer, in `~/.local/share/s2t/history.sqlite`, readable
+only by you. It holds no audio. To save nothing, untick **Save transcripts in the
+history** under the gear button, or use `s2t live --no-history` once. `s2t record` and
+`s2t file` do not use the history.
 
 ### Terminal screen
 
@@ -65,7 +79,7 @@ With `--lang auto`, Vosk gives one result per language because it cannot detect 
 ## Setup
 
 One script sets up everything: system packages, Python packages (in `.venv`), the
-whisper.cpp build and the speech models.
+whisper.cpp build, the speech models, and S2T in the app menu.
 
 ```bash
 scripts/setup.sh
