@@ -4,7 +4,7 @@ A local, offline speech-to-text tool for **English and Persian (فارسی)**. I
 engines on the same audio and shows their outputs side by side so you can pick the
 best one. It uses no cloud APIs and no tokens.
 
-> Status: milestones 1 (audio capture), 2 (engines on a file) and 3 (live) are written.
+> Status: milestones 1 (audio capture), 2 (engines on a file), 3 (live) and 4 (terminal screen) are written.
 > The engines are tested only with stand-ins: no packages or models are installed yet.
 
 ## Target machine
@@ -85,8 +85,9 @@ s2t models                             # what is ready; never downloads
 scripts/setup.sh                       # the only thing that downloads or installs
 ```
 
-The live terminal view has three panes (Textual). Persian RTL rendering in terminals
-is limited, so the app is the main place for reading Persian.
+The live screen uses Python's own `curses`, so it needs no package. Engines are in
+columns for English and one per line otherwise, because terminals reorder a whole line
+that contains Persian. The app is the main place for reading Persian.
 
 ## Layout
 
@@ -109,6 +110,6 @@ S2T/
 1. ✅ Capture: mic, system monitor and both, with level meters (`s2t devices`, test recording)
 2. ✅ The three engines transcribing a file, with output in the terminal
 3. ✅ Live segmenter, with the engines running in parallel and VRAM checked
-4. Terminal live UI
+4. ✅ Terminal live UI
 5. Desktop app: comparison table, picking, editing, export
 6. History, `.desktop` launcher

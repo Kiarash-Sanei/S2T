@@ -26,8 +26,24 @@ Run the setup below first. Without it, `devices` and `record` already work as
 Recordings are saved as `me.wav` and `them.wav` in `recordings/<time>/`. Use
 headphones with both sources, or the microphone also picks up the speakers.
 
-`live` prints each sentence once every engine is done with it, with the time each one
-took. Ctrl+C finishes what was already said; a second Ctrl+C quits at once.
+### Live screen
+
+`live` opens a full screen that compares the engines while you speak. Unfinished text
+is dim, and each engine's average delay is shown at the top. When you stop, the text
+stays in the terminal.
+
+| Key | Does |
+|---|---|
+| `q` or Ctrl+C | stop, and finish what was already said; again to quit at once |
+| ↑ ↓ PgUp PgDn Home End | scroll; End follows the speech again |
+| `v` | switch between columns and one engine per line |
+
+With `--lang en` the engines are in columns. Otherwise each has its own line, because
+terminals reorder a whole line that contains Persian and would mix up the columns.
+Persian needs a terminal with right-to-left support, such as Ubuntu's own.
+
+`--plain` prints finished sentences instead, which is also what happens when the
+output goes to a file.
 
 With `--lang auto`, Vosk gives one result per language because it cannot detect it.
 

@@ -23,18 +23,13 @@ from .capture import (
 )
 from .engines import ENGINES, EngineError
 from .live import LiveSession, Result, gpu_memory
+from .meter import METER_FLOOR_DB, meter
 from .models import ALL, SETUP_HINT, models_dir
 from .segmenter import detector_problem
 from .session import compare, to_srt, to_txt
+from .tui import clock, show
 
-METER_WIDTH = 20
-METER_FLOOR_DB = -60.0
 STALL_SECONDS = 1.0
-
-
-def meter(db: float) -> str:
-    filled = round((1 - max(db, METER_FLOOR_DB) / METER_FLOOR_DB) * METER_WIDTH)
-    return "█" * filled + "░" * (METER_WIDTH - filled)
 
 
 def cmd_devices(args: argparse.Namespace) -> int:
@@ -169,10 +164,6 @@ def cmd_file(args: argparse.Namespace) -> int:
     return 0 if succeeded else 1
 
 
-def clock(seconds: float) -> str:
-    return f"{int(seconds) // 60:02}:{int(seconds) % 60:02}"
-
-
 def print_utterance(results: list[Result]) -> None:
     first = results[0]
     print(f"\n[{clock(first.start)}-{clock(first.end)}] {first.speaker}")
@@ -199,32 +190,58 @@ def cmd_live(args: argparse.Namespace) -> int:
             print(f"{name} is not taking part: {why}", file=sys.stderr)
         if needed and (memory := gpu_memory()):
             print(f"GPU memory in use: {memory[0]} of {memory[1]} MB")
-        print("Listening. Press Ctrl+C to stop.", flush=True)
-
-        waiting: dict[int, dict[str, Result]] = {}
-        stopping = False
-        while True:
-            try:
-                result = session.get()
-            except KeyboardInterrupt:
-                if stopping:
-                    print("\nStopped without the last results.")
-                    return 130
-                stopping = True
-                session.stop()
-                print("\nFinishing. Press Ctrl+C again to quit now.", flush=True)
-                continue
-            if result is None:
-                break
-            if result.final:
-                results = waiting.setdefault(result.utterance, {})
-                results[result.label] = result
-                if len(results) == len(session.labels):
-                    print_utterance([results[label] for label in session.labels])
-                    del waiting[result.utterance]
+        if sys.stdout.isatty() and sys.stdin.isatty() and not args.plain:
+            finished = live_screen(session, args, language)
+        else:
+            finished = live_plain(session)
         if session.capture_error:
             raise session.capture_error
-    return 0
+    return 0 if finished else 130
+
+
+def live_screen(session: LiveSession, args: argparse.Namespace, language: str | None) -> bool:
+    # Terminals reorder right-to-left text over the whole line, which would mix up
+    # columns next to each other. So use columns only when no Persian is expected.
+    stacked = args.layout == "lines" or (args.layout is None and language != "en")
+    note = args.lang
+    if session.failed:
+        note += f"  not running: {', '.join(session.failed)}"
+    board, finished = show(session, stacked, note)
+    # The screen is gone now, so leave the text in the terminal.
+    for row in board.rows:
+        results = [row.results[x] for x in session.labels
+                   if x in row.results and row.results[x].final]
+        if results:
+            print_utterance(results)
+    if not finished:
+        print("\nStopped without the last results.")
+    return finished
+
+
+def live_plain(session: LiveSession) -> bool:
+    """Print each utterance once every engine is done with it."""
+    print("Listening. Press Ctrl+C to stop.", flush=True)
+    waiting: dict[int, dict[str, Result]] = {}
+    stopping = False
+    while True:
+        try:
+            result = session.get()
+        except KeyboardInterrupt:
+            if stopping:
+                print("\nStopped without the last results.")
+                return False
+            stopping = True
+            session.stop()
+            print("\nFinishing. Press Ctrl+C again to quit now.", flush=True)
+            continue
+        if result is None:
+            return True
+        if result.final:
+            results = waiting.setdefault(result.utterance, {})
+            results[result.label] = result
+            if len(results) == len(session.labels):
+                print_utterance([results[label] for label in session.labels])
+                del waiting[result.utterance]
 
 
 def cmd_models(args: argparse.Namespace) -> int:
@@ -276,6 +293,11 @@ def build_parser() -> argparse.ArgumentParser:
     live = commands.add_parser("live", help="transcribe speech as it happens")
     add_source_options(live)
     add_engine_options(live)
+    live.add_argument("--layout", choices=("columns", "lines"),
+                      help="engines side by side, or one per line (default: columns "
+                           "for --lang en, otherwise lines)")
+    live.add_argument("--plain", action="store_true",
+                      help="print finished sentences instead of the full screen")
     live.set_defaults(run=cmd_live)
 
     models = commands.add_parser("models", help="show which models and engines are ready")

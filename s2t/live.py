@@ -11,7 +11,7 @@ from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from .capture import Capture, CaptureError, Stream
+from .capture import SILENCE_DB, Capture, CaptureError, Stream, level_db
 from .engines import Engine, EngineError
 from .segmenter import Detector, Segmenter, Utterance, detector_problem, silero
 
@@ -149,6 +149,7 @@ class LiveSession:
         self._listener: threading.Thread | None = None
         self.failed: dict[str, str] = {}  # engine name -> why it is not taking part
         self.labels: list[str] = []  # of the final results each utterance gets
+        self.levels = {s.label: SILENCE_DB for s in streams}  # loudness now, in dB
         self.capture_error: CaptureError | None = None
 
     def __enter__(self) -> LiveSession:
@@ -206,12 +207,14 @@ class LiveSession:
                 now = time.monotonic()
                 if chunk:
                     heard[chunk.label] = now
+                    self.levels[chunk.label] = level_db(chunk.pcm)
                     submit(segmenters[chunk.label].feed(chunk))
                 for label, last in heard.items():
                     # A disconnected device sends nothing, not even silence.
                     if now - last > STALL_SECONDS:
                         submit(segmenters[label].flush())
                         heard[label] = now
+                        self.levels[label] = SILENCE_DB
         except CaptureError as exc:
             self.capture_error = exc
         except Exception as exc:
