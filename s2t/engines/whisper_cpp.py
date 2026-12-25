@@ -34,6 +34,7 @@ def find_server() -> str | None:
 
 class WhisperCpp(Engine):
     name = "whisper.cpp"
+    gpu_mb = 1500
 
     def __init__(self) -> None:
         self._process: subprocess.Popen | None = None
@@ -120,6 +121,16 @@ class WhisperCpp(Engine):
         detected = result.get("language", "unknown")
         return [Transcript(self.name, CODES.get(detected, detected),
                            [s for s in found if s.text])]
+
+    def live(self, key: int, pcm: bytes, language: str | None,
+             final: bool) -> list[Transcript]:
+        # Very short audio is refused, so fill it up with silence.
+        pcm = pcm.ljust(RATE * SAMPLE_BYTES * 11 // 10, b"\0")
+        found = self.transcribe(pcm, language)
+        if language is None and found[0].language not in ("en", "fa"):
+            # Short Persian speech is easily taken for Arabic or Urdu.
+            found = self.transcribe(pcm, "fa")
+        return found
 
     def close(self) -> None:
         if self._process is not None:

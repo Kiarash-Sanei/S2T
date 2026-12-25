@@ -29,6 +29,7 @@ def _preload_cuda() -> None:
 
 class FasterWhisper(Engine):
     name = "faster-whisper"
+    gpu_mb = 3000
 
     def __init__(self, device: str = "cuda", compute_type: str = "int8_float16"):
         self._device = device
@@ -53,17 +54,33 @@ class FasterWhisper(Engine):
             compute_type=self._compute_type, local_files_only=True,
         )
 
-    def transcribe(self, pcm: bytes, language: str | None) -> list[Transcript]:
+    @staticmethod
+    def _samples(pcm: bytes):
         import numpy
 
-        audio = numpy.frombuffer(pcm, dtype="<i2").astype(numpy.float32) / 32768
-        # Without a fixed language, detect it again as the recording goes on, so
-        # speech that switches between English and Persian is handled.
-        segments, info = self._model.transcribe(
-            audio, language=language, multilingual=language is None, vad_filter=True
-        )
+        return numpy.frombuffer(pcm, dtype="<i2").astype(numpy.float32) / 32768
+
+    def _result(self, segments, info) -> list[Transcript]:
         found = [Segment(s.start, s.end, s.text.strip()) for s in segments]
         return [Transcript(self.name, info.language, [s for s in found if s.text])]
+
+    def transcribe(self, pcm: bytes, language: str | None) -> list[Transcript]:
+        audio = self._samples(pcm)
+        # Without a fixed language, detect it again as the recording goes on, so
+        # speech that switches between English and Persian is handled.
+        return self._result(*self._model.transcribe(
+            audio, language=language, multilingual=language is None, vad_filter=True
+        ))
+
+    def live(self, key: int, pcm: bytes, language: str | None,
+             final: bool) -> list[Transcript]:
+        audio = self._samples(pcm)
+        if language is None:
+            # Short Persian speech is easily taken for Arabic or Urdu, so choose
+            # only between the two languages that are possible here.
+            chances = dict(self._model.detect_language(audio)[2])
+            language = max(("en", "fa"), key=lambda code: chances.get(code, 0.0))
+        return self._result(*self._model.transcribe(audio, language=language))
 
     def close(self) -> None:
         self._model = None

@@ -16,11 +16,35 @@ from .base import Engine, Segment, Transcript
 BLOCK = 8000  # bytes: a quarter of a second, so sentence ends are noticed
 
 
+class _Stream:
+    """An utterance that is recognized while it is still being spoken."""
+
+    def __init__(self, model):
+        import vosk
+
+        self._recognizer = vosk.KaldiRecognizer(model, RATE)
+        self._texts: list[str] = []
+        self.length = 0  # bytes already recognized
+
+    def text(self, pcm: bytes, final: bool) -> str:
+        for i in range(self.length, len(pcm), BLOCK):
+            if self._recognizer.AcceptWaveform(pcm[i : i + BLOCK]):
+                self._texts.append(json.loads(self._recognizer.Result())["text"])
+        self.length = len(pcm)
+        if final:
+            last = json.loads(self._recognizer.FinalResult())["text"]
+        else:
+            last = json.loads(self._recognizer.PartialResult())["partial"]
+        return " ".join(t for t in (*self._texts, last) if t)
+
+
 class Vosk(Engine):
     name = "vosk"
+    draft_seconds = 0.3
 
     def __init__(self) -> None:
         self._models: dict[str, object] = {}
+        self._streams: dict[tuple[int, str], _Stream] = {}
 
     @staticmethod
     def _languages(language: str | None) -> list[str]:
@@ -64,5 +88,20 @@ class Vosk(Engine):
         return [Segment(r["result"][0]["start"], r["result"][-1]["end"], r["text"])
                 for r in results if r.get("text") and r.get("result")]
 
+    def live(self, key: int, pcm: bytes, language: str | None,
+             final: bool) -> list[Transcript]:
+        found = []
+        for code in [language] if language else list(self._models):
+            stream = self._streams.pop((key, code), None)
+            if stream is None or stream.length > len(pcm):
+                stream = _Stream(self._models[code])
+            text = stream.text(pcm, final)
+            if not final:
+                self._streams[key, code] = stream
+            segments = [Segment(0.0, len(pcm) / (RATE * 2), text)] if text else []
+            found.append(Transcript(f"{self.name}-{code}", code, segments))
+        return found
+
     def close(self) -> None:
+        self._streams.clear()
         self._models.clear()

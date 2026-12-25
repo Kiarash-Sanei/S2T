@@ -4,8 +4,8 @@ A local, offline speech-to-text tool for English and Persian. It compares three
 engines (faster-whisper, whisper.cpp and Vosk) side by side, from your microphone,
 from system audio, or from files.
 
-Status: audio capture works. The engines are written but not yet tried with real
-models. There is no live transcription or desktop app yet. See [PLAN.md](PLAN.md).
+Status: audio capture works. File and live transcription are written but not yet
+tried with real models. There is no desktop app yet. See [PLAN.md](PLAN.md).
 
 ## Usage
 
@@ -16,6 +16,8 @@ Run the setup below first. Without it, `devices` and `record` already work as
 .venv/bin/s2t devices                  # list microphones and outputs
 .venv/bin/s2t record                   # microphone (Me) + system audio (Them)
 .venv/bin/s2t record --source system   # only what the computer is playing
+.venv/bin/s2t live                     # transcribe Me and Them as you speak
+.venv/bin/s2t live --source system --lang fa --engine faster-whisper
 .venv/bin/s2t models                   # which models and engines are ready
 .venv/bin/s2t file talk.mp3            # transcribe with every engine
 .venv/bin/s2t file talk.mp3 --lang fa --out talk.srt   # and save each result
@@ -23,6 +25,9 @@ Run the setup below first. Without it, `devices` and `record` already work as
 
 Recordings are saved as `me.wav` and `them.wav` in `recordings/<time>/`. Use
 headphones with both sources, or the microphone also picks up the speakers.
+
+`live` prints each sentence once every engine is done with it, with the time each one
+took. Ctrl+C finishes what was already said; a second Ctrl+C quits at once.
 
 With `--lang auto`, Vosk gives one result per language because it cannot detect it.
 

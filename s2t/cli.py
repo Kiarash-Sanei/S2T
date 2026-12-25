@@ -15,13 +15,16 @@ from .capture import (
     SILENCE_DB,
     Capture,
     CaptureError,
+    Stream,
     file_stream,
     level_db,
     list_devices,
     live_stream,
 )
-from .engines import ENGINES
+from .engines import ENGINES, EngineError
+from .live import LiveSession, Result, gpu_memory
 from .models import ALL, SETUP_HINT, models_dir
+from .segmenter import detector_problem
 from .session import compare, to_srt, to_txt
 
 METER_WIDTH = 20
@@ -48,7 +51,7 @@ def cmd_devices(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_record(args: argparse.Namespace) -> int:
+def open_streams(args: argparse.Namespace) -> list[Stream]:
     if args.mic and args.source == "system":
         raise CaptureError("--mic needs --source mic or both")
     if args.system and args.source == "mic":
@@ -59,7 +62,11 @@ def cmd_record(args: argparse.Namespace) -> int:
         streams.append(live_stream("mic", args.mic))
     if args.source in ("system", "both"):
         streams.append(live_stream("system", args.system))
+    return streams
 
+
+def cmd_record(args: argparse.Namespace) -> int:
+    streams = open_streams(args)
     out = args.out or Path("recordings") / datetime.now().strftime("%Y%m%d-%H%M%S")
     paths = {s.label: out / f"{s.label.lower()}.wav" for s in streams}
     for path in paths.values():
@@ -162,6 +169,64 @@ def cmd_file(args: argparse.Namespace) -> int:
     return 0 if succeeded else 1
 
 
+def clock(seconds: float) -> str:
+    return f"{int(seconds) // 60:02}:{int(seconds) % 60:02}"
+
+
+def print_utterance(results: list[Result]) -> None:
+    first = results[0]
+    print(f"\n[{clock(first.start)}-{clock(first.end)}] {first.speaker}")
+    for r in results:
+        text = f"failed: {r.error}" if r.error else r.text or "(no speech found)"
+        print(f"  {r.label:<15}{r.latency:5.1f}s  {text}", flush=True)
+
+
+def cmd_live(args: argparse.Namespace) -> int:
+    language = None if args.lang == "auto" else args.lang
+    engines = [ENGINES[name]() for name in args.engine or ENGINES]
+    streams = open_streams(args)
+
+    needed = sum(e.gpu_mb for e in engines if not e.problem(language))
+    memory = gpu_memory() if needed else None
+    if memory and memory[1] - memory[0] < needed:
+        print(f"warning: about {needed} MB of GPU memory is needed, but only "
+              f"{memory[1] - memory[0]} MB is free. If loading fails, close other "
+              "programs or choose one engine with --engine.", file=sys.stderr)
+
+    print("Loading the engines...", flush=True)
+    with LiveSession(engines, language, streams) as session:
+        for name, why in session.failed.items():
+            print(f"{name} is not taking part: {why}", file=sys.stderr)
+        if needed and (memory := gpu_memory()):
+            print(f"GPU memory in use: {memory[0]} of {memory[1]} MB")
+        print("Listening. Press Ctrl+C to stop.", flush=True)
+
+        waiting: dict[int, dict[str, Result]] = {}
+        stopping = False
+        while True:
+            try:
+                result = session.get()
+            except KeyboardInterrupt:
+                if stopping:
+                    print("\nStopped without the last results.")
+                    return 130
+                stopping = True
+                session.stop()
+                print("\nFinishing. Press Ctrl+C again to quit now.", flush=True)
+                continue
+            if result is None:
+                break
+            if result.final:
+                results = waiting.setdefault(result.utterance, {})
+                results[result.label] = result
+                if len(results) == len(session.labels):
+                    print_utterance([results[label] for label in session.labels])
+                    del waiting[result.utterance]
+        if session.capture_error:
+            raise session.capture_error
+    return 0
+
+
 def cmd_models(args: argparse.Namespace) -> int:
     print(f"Models in {models_dir()}")
     for model in ALL:
@@ -170,9 +235,22 @@ def cmd_models(args: argparse.Namespace) -> int:
     print("\nEngines")
     for name, engine in ENGINES.items():
         print(f"  {name:<15} {engine().problem() or 'ready'}")
+    print(f"  {'live speech':<15} {detector_problem() or 'ready'}")
     if not all(m.is_ready() for m in ALL):
         print(f"\nTo set up what is missing, {SETUP_HINT}")
     return 0
+
+
+def add_source_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--source", choices=("mic", "system", "both"), default="both")
+    parser.add_argument("--mic", metavar="NAME", help="microphone name from `s2t devices`")
+    parser.add_argument("--system", metavar="NAME", help="output name from `s2t devices`")
+
+
+def add_engine_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--lang", choices=("auto", "en", "fa"), default="auto")
+    parser.add_argument("--engine", choices=tuple(ENGINES), action="append",
+                        help="use only this engine; can be repeated")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -183,21 +261,22 @@ def build_parser() -> argparse.ArgumentParser:
     devices.set_defaults(run=cmd_devices)
 
     record = commands.add_parser("record", help="record to WAV with level meters")
-    record.add_argument("--source", choices=("mic", "system", "both"), default="both")
-    record.add_argument("--mic", metavar="NAME", help="microphone name from `s2t devices`")
-    record.add_argument("--system", metavar="NAME", help="output name from `s2t devices`")
+    add_source_options(record)
     record.add_argument("--seconds", type=float, help="stop after this many seconds")
     record.add_argument("--out", type=Path, help="folder (default: recordings/<time>)")
     record.set_defaults(run=cmd_record)
 
     file = commands.add_parser("file", help="transcribe a file with every engine")
     file.add_argument("path", type=Path)
-    file.add_argument("--lang", choices=("auto", "en", "fa"), default="auto")
-    file.add_argument("--engine", choices=tuple(ENGINES), action="append",
-                      help="use only this engine; can be repeated")
+    add_engine_options(file)
     file.add_argument("--out", type=Path, metavar="NAME.srt|NAME.txt",
                       help="also save each result, as NAME.<engine>.srt or .txt")
     file.set_defaults(run=cmd_file)
+
+    live = commands.add_parser("live", help="transcribe speech as it happens")
+    add_source_options(live)
+    add_engine_options(live)
+    live.set_defaults(run=cmd_live)
 
     models = commands.add_parser("models", help="show which models and engines are ready")
     models.set_defaults(run=cmd_models)
@@ -208,6 +287,6 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return args.run(args)
-    except CaptureError as exc:
+    except (CaptureError, EngineError) as exc:
         print(f"s2t: {exc}", file=sys.stderr)
         return 1
