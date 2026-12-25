@@ -4,7 +4,7 @@ A local, offline speech-to-text tool for **English and Persian (فارسی)**. I
 engines on the same audio and shows their outputs side by side so you can pick the
 best one. It uses no cloud APIs and no tokens.
 
-> Status: planning only. Nothing is implemented and no models are downloaded yet.
+> Status: milestone 1 (audio capture) is done. No models are downloaded yet.
 
 ## Target machine
 
@@ -79,6 +79,7 @@ Vosk runs both its English and Persian models (it cannot detect language itself)
 s2t live --source mic|system|both --lang en|fa|auto
 s2t file recording.mp3 --lang auto --out result.srt
 s2t devices
+s2t record --source mic|system|both    # WAV files + level meters
 s2t models download     # explicit, never automatic
 ```
 
@@ -103,7 +104,7 @@ S2T/
 
 ## Milestones
 
-1. Capture: mic, system monitor and both, with level meters (`s2t devices`, test recording)
+1. ✅ Capture: mic, system monitor and both, with level meters (`s2t devices`, test recording)
 2. The three engines transcribing a file, with output in the terminal
 3. Live segmenter, with the engines running in parallel and VRAM checked
 4. Terminal live UI
