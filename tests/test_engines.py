@@ -156,7 +156,7 @@ class WithStandIns(unittest.TestCase):
         os.environ["S2T_MODELS"] = str(self.dir / "nothing")
         code, _, err = self.run_cli("file", self.audio)
         self.assertEqual(code, 1)
-        self.assertEqual(err.count("download_models.sh"), 3)
+        self.assertEqual(err.count("setup.sh"), 3)
 
 
 class Srt(unittest.TestCase):

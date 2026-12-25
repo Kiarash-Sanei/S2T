@@ -6,7 +6,7 @@ import ctypes
 import importlib.util
 from pathlib import Path
 
-from ..models import DOWNLOAD_HINT, FASTER_WHISPER
+from ..models import FASTER_WHISPER, PACKAGE_HINT, SETUP_HINT
 from .base import Engine, Segment, Transcript
 
 
@@ -37,9 +37,9 @@ class FasterWhisper(Engine):
 
     def problem(self, language: str | None = None) -> str | None:
         if importlib.util.find_spec("faster_whisper") is None:
-            return "Python package faster-whisper is not installed"
+            return f"Python package is not installed; {PACKAGE_HINT}"
         if not FASTER_WHISPER.is_ready():
-            return f"model is missing; {DOWNLOAD_HINT} {FASTER_WHISPER.key}"
+            return f"model is missing; {SETUP_HINT} {FASTER_WHISPER.key}"
         return None
 
     def load(self, language: str | None) -> None:

@@ -1,22 +1,28 @@
 #!/usr/bin/env bash
-# Download the speech models into models/. Nothing else in this project downloads.
-# Interrupted downloads continue where they stopped; every file is checksummed.
+# Set up everything S2T needs: system packages, Python packages, the whisper.cpp
+# build and the speech models. This is the only part of the project that downloads.
+# Safe to run again: finished parts are skipped, interrupted downloads continue,
+# and every model file is checksummed.
 set -euo pipefail
 
 usage() {
     cat <<'EOF'
-Usage: scripts/download_models.sh [--yes] [MODEL...]
+Usage: scripts/setup.sh [--yes] [--no-models] [PART...]
 
-Models (all of them if none is named):
-  faster-whisper   Whisper large-v3                   3.1 GB
-  whisper.cpp      Whisper large-v3-turbo, compressed 0.6 GB
-  vosk-en          Vosk English                       1.9 GB
-  vosk-fa          Vosk Persian                       1.7 GB
+Parts (all of them if none is named), each with what it needs to run:
+  faster-whisper   Whisper large-v3 on the GPU           3.8 GB
+  whisper.cpp      Whisper large-v3-turbo on the GPU     0.6 GB
+  vosk-en          Vosk English on the CPU               1.9 GB
+  vosk-fa          Vosk Persian on the CPU               1.7 GB
 
-  --yes            do not ask before downloading
-  S2T_MODELS=DIR   save somewhere other than models/
+  --no-models      set up the programs only, without the speech models
+  --yes            do not ask before starting
+  S2T_MODELS=DIR   save the models somewhere other than models/
 EOF
 }
+
+WHISPER_CPP_TAG=v1.9.6
+WHISPER_CPP_COMMIT=96ec4d9823e9d0211944172da35f9f29134af990
 
 HF=https://huggingface.co
 FW=$HF/Systran/faster-whisper-large-v3/resolve/edaa852ec7e145841d8ffdb056a99866b5f0a478
@@ -81,36 +87,78 @@ unpack() { # zip path; the zip holds one folder with the zip's name
     rm -rf "$temp" "$zip"
 }
 
+setup_python() {
+    echo "Installing Python packages into .venv"
+    [[ -x $ROOT/.venv/bin/python ]] || python3 -m venv "$ROOT/.venv"
+    "$ROOT/.venv/bin/python" -m pip install --quiet --editable "$ROOT[$extras]"
+}
+
+setup_whisper_cpp() {
+    local source=$ROOT/vendor/whisper.cpp
+    if [[ -x $source/build/bin/whisper-server ]]; then
+        echo "Already there: whisper-server"
+        return
+    fi
+    if [[ ! -d $source ]]; then
+        echo "Downloading the whisper.cpp source"
+        rm -rf "$source.part"
+        git clone --quiet --depth 1 --branch "$WHISPER_CPP_TAG" \
+            https://github.com/ggml-org/whisper.cpp "$source.part"
+        [[ $(git -C "$source.part" rev-parse HEAD) == "$WHISPER_CPP_COMMIT" ]] ||
+            die "the whisper.cpp source is not the expected version"
+        mv "$source.part" "$source"
+    fi
+    echo "Building whisper.cpp for the GPU (a few minutes)"
+    # Vulkan runs on NVIDIA cards too and does not need the 2.5 GB CUDA toolkit.
+    cmake -S "$source" -B "$source/build" -DGGML_VULKAN=ON -DCMAKE_BUILD_TYPE=Release >/dev/null
+    cmake --build "$source/build" --target whisper-server --parallel "$(( ($(nproc) + 1) / 2 ))"
+}
+
+wants() { [[ " ${wanted[*]} " == *" $1 "* ]]; }
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+DIR=${S2T_MODELS:-$ROOT/models}
 yes=false
+models=true
 wanted=()
 for arg in "$@"; do
     case $arg in
         -h | --help) usage; exit ;;
         -y | --yes) yes=true ;;
+        --no-models) models=false ;;
         faster-whisper | whisper.cpp | vosk-en | vosk-fa) wanted+=("$arg") ;;
         *) usage >&2; die "unknown argument: $arg" ;;
     esac
 done
 (( ${#wanted[@]} )) || wanted=(faster-whisper whisper.cpp vosk-en vosk-fa)
+(( EUID != 0 )) || die "run this without sudo; it asks for it only where needed"
 
-for tool in curl unzip git sha256sum md5sum; do
-    command -v "$tool" >/dev/null || die "$tool is not installed"
+# System packages
+needed=(curl ffmpeg git pipewire-bin python3-venv unzip)
+if wants whisper.cpp; then needed+=(cmake g++ glslc libvulkan-dev spirv-headers); fi
+missing=()
+for package in "${needed[@]}"; do
+    [[ $(dpkg-query -W -f '${Status}' "$package" 2>/dev/null) == *" installed" ]] ||
+        missing+=("$package")
 done
 
-DIR=${S2T_MODELS:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/models}
-mkdir -p "$DIR"
+# Python packages
+extras=live
+if wants faster-whisper; then extras+=,faster-whisper; fi
+if wants vosk-en || wants vosk-fa; then extras+=,vosk; fi
 
+# Models
+mkdir -p "$DIR"
 todo=()
 download=0
 space=0
 while IFS='|' read -r model path bytes checksum url; do
-    [[ -n $model && " ${wanted[*]} " == *" $model "* ]] || continue
+    [[ -n $model ]] && $models && wants "$model" || continue
     if [[ -e $DIR/${path%.zip} ]]; then
         echo "Already there: ${path%.zip}"
         continue
     fi
     todo+=("$path|$bytes|$checksum|$url")
-    left=$bytes
     if [[ -f $DIR/$path ]]; then left=0; else left=$((bytes - $(size_of "$DIR/$path.part"))); fi
     (( left >= 0 )) || left=$bytes
     download=$((download + left))
@@ -119,21 +167,37 @@ while IFS='|' read -r model path bytes checksum url; do
     if [[ $path == *.zip ]]; then space=$((space + 2 * bytes)); fi
 done <<<"$FILES"
 
-if (( ${#todo[@]} == 0 )); then echo "Nothing to download."; exit; fi
-
 free=$(df --output=avail -B1 "$DIR" | tail -n 1)
-echo "To download: $((download / 1000000)) MB into $DIR"
-echo "Disk space:  up to $((space / 1000000)) MB needed, $((free / 1000000)) MB free"
-(( free > space )) || die "not enough disk space"
+echo "This will set up: ${wanted[*]}"
+if (( ${#missing[@]} )); then echo "  System packages (asks for your password): ${missing[*]}"; fi
+if wants faster-whisper; then size="about 700 MB"; else size="under 50 MB"; fi
+echo "  Python packages in .venv: $size the first time"
+if wants whisper.cpp; then echo "  whisper.cpp: downloaded and built in vendor/"; fi
+if (( ${#todo[@]} )); then
+    echo "  Models: $((download / 1000000)) MB to download into $DIR"
+    echo "          up to $((space / 1000000)) MB of disk space needed, $((free / 1000000)) MB free"
+elif $models; then
+    echo "  Models: nothing to download"
+else
+    echo "  Models: skipped"
+fi
+(( free > space )) || die "not enough disk space for the models"
 if ! $yes; then
-    [[ -t 0 ]] || die "add --yes to download without being asked"
+    [[ -t 0 ]] || die "add --yes to start without being asked"
     read -r -p "Continue? [y/N] " answer
     [[ $answer == [yY]* ]] || { echo "Cancelled."; exit 1; }
 fi
 
+if (( ${#missing[@]} )); then
+    sudo apt-get update
+    sudo apt-get install -y "${missing[@]}"
+fi
+setup_python
+if wants whisper.cpp; then setup_whisper_cpp; fi
 for item in "${todo[@]}"; do
     IFS='|' read -r path bytes checksum url <<<"$item"
     [[ -f $DIR/$path ]] || fetch "$path" "$bytes" "$checksum" "$url"
     if [[ $path == *.zip ]]; then unpack "$path"; fi
 done
-echo "Done. Check with: python3 -m s2t models"
+echo
+"$ROOT/.venv/bin/s2t" models

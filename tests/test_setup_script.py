@@ -1,4 +1,8 @@
-"""Runs scripts/download_models.sh against a local server with tiny fake models."""
+"""Runs scripts/setup.sh with tiny fake models from a local server.
+
+The commands that would install or build something are replaced by stand-ins
+that only write down how they were called.
+"""
 
 import hashlib
 import io
@@ -12,7 +16,7 @@ import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-SCRIPT = Path(__file__).parent.parent / "scripts/download_models.sh"
+SCRIPT = Path(__file__).parent.parent / "scripts/setup.sh"
 MODEL = os.urandom(50_000)
 CONFIG = b"{}\r\n"
 
@@ -22,6 +26,22 @@ def fake_zip():
     with zipfile.ZipFile(data, "w") as out:
         out.writestr("voice/am/final.mdl", "x" * 1000)
     return data.getvalue()
+
+
+RECORD = 'echo "$(basename "$0") $*" >> "$LOG"\n'
+COMMANDS = {
+    "sudo": "",
+    "dpkg-query": '[[ " $MISSING " == *" ${@: -1} "* ]] || echo "install ok installed"',
+    "python3": 'if [[ $2 == venv ]]; then mkdir -p "$3/bin"; '
+               'for x in python s2t; do cp "$0" "$3/bin/$x"; done; fi',
+    "cmake": 'if [[ $1 == --build ]]; then mkdir -p "$2/bin"; '
+             'cp "$0" "$2/bin/whisper-server"; fi',
+    "git": """case "$1 $3" in
+        hash-object*) exec /usr/bin/git "$@" ;;
+        clone*) mkdir -p "${@: -1}" ;;
+        *rev-parse) echo "$COMMIT" ;;
+    esac""",
+}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -40,7 +60,7 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
-class Download(unittest.TestCase):
+class Setup(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -64,11 +84,24 @@ class Download(unittest.TestCase):
         text, count = re.subn(r'FILES="\n.*?\n"', f'FILES="\n{table}\n"',
                               SCRIPT.read_text(), flags=re.S)
         self.assertEqual(count, 1)
-        self.script = Path(folder.name) / "download.sh"
+        root = Path(folder.name) / "my project"
+        (root / "scripts").mkdir(parents=True)
+        self.root = root
+        self.script = root / "scripts/setup.sh"
         self.script.write_text(text)
+        self.commit = re.search(r"WHISPER_CPP_COMMIT=(\w{40})\n", text)[1]
+        self.log = Path(folder.name) / "log"
+        self.log.touch()
+        self.bin = Path(folder.name) / "bin"
+        self.bin.mkdir()
+        for name, body in COMMANDS.items():
+            (self.bin / name).write_text(f"#!/bin/bash\n{RECORD}{body}\n")
+            (self.bin / name).chmod(0o755)
 
-    def run_script(self, *args):
-        env = {**os.environ, "S2T_MODELS": str(self.models), "no_proxy": "127.0.0.1"}
+    def run_script(self, *args, **extra):
+        env = {**os.environ, "S2T_MODELS": str(self.models), "no_proxy": "127.0.0.1",
+               "PATH": f"{self.bin}:{os.environ['PATH']}", "LOG": str(self.log),
+               "MISSING": "", "COMMIT": self.commit, **extra}
         return subprocess.run(["bash", str(self.script), *args], env=env, text=True,
                               stdin=subprocess.DEVNULL, capture_output=True, timeout=50)
 
@@ -79,7 +112,7 @@ class Download(unittest.TestCase):
         self.assertTrue((self.models / "voice/am/final.mdl").is_file())
         self.assertEqual(sorted(p.name for p in self.models.iterdir()), ["fw", "voice"])
         self.server.requests.clear()
-        self.assertIn("Nothing to download", self.run_script("--yes").stdout)
+        self.assertIn("nothing to download", self.run_script("--yes").stdout)
         self.assertEqual(self.server.requests, [])
 
     def test_continues_an_interrupted_download(self):
@@ -97,10 +130,35 @@ class Download(unittest.TestCase):
         self.assertIn("damaged", result.stderr)
         self.assertEqual([p.name for p in (self.models / "fw").iterdir()], ["config.json"])
 
-    def test_never_downloads_unasked(self):
-        self.assertEqual(self.run_script().returncode, 1)
+    def test_does_nothing_unasked(self):
+        self.assertEqual(self.run_script(MISSING="glslc").returncode, 1)
         self.assertEqual(self.run_script("nonsense").returncode, 1)
         self.assertEqual(self.server.requests, [])
+        self.assertNotRegex(self.log.read_text(), "sudo|-m venv|clone|cmake -S")
+
+    def test_programs_without_models(self):
+        result = self.run_script("--yes", "--no-models", MISSING="glslc cmake")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.server.requests, [])
+        log = self.log.read_text()
+        self.assertIn("sudo apt-get install -y cmake glslc\n", log)
+        self.assertIn(f"--editable {self.root}[live,faster-whisper,vosk]\n", log)
+        self.assertIn("-DGGML_VULKAN=ON", log)
+        self.assertTrue((self.root / "vendor/whisper.cpp/build/bin/whisper-server").is_file())
+        self.log.write_text("")
+        self.assertEqual(self.run_script("--yes", "--no-models").returncode, 0)
+        self.assertNotRegex(self.log.read_text(), "sudo|-m venv|clone|cmake -S")
+
+    def test_only_what_a_part_needs(self):
+        self.assertEqual(self.run_script("--yes", "vosk-en", MISSING="glslc").returncode, 0)
+        log = self.log.read_text()
+        self.assertIn("[live,vosk]\n", log)
+        self.assertNotRegex(log, "sudo|clone|cmake")
+
+    def test_unexpected_source_is_refused(self):
+        result = self.run_script("--yes", "--no-models", "whisper.cpp", COMMIT="0" * 40)
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn("cmake -S", self.log.read_text())
 
 
 if __name__ == "__main__":

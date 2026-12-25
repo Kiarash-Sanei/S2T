@@ -15,14 +15,14 @@ best one. It uses no cloud APIs and no tokens.
 | GPU | NVIDIA GeForce RTX 4060 Laptop, **8 GB VRAM**, driver 580 |
 | Audio | PipeWire (`pw-record` available, no `pactl`) |
 | Python | System 3.14, in a virtual environment. All packages have wheels for it |
-| CUDA | No toolkit installed. faster-whisper uses the pip cuBLAS wheel, and whisper.cpp needs the CUDA toolkit to build |
+| GPU libraries | faster-whisper uses the pip cuBLAS wheel. whisper.cpp is built with Vulkan (5 MB of packages), because Ubuntu's CUDA toolkit is 2.5 GB and does not support GCC 15 |
 
 ## Engines
 
 | Engine | Runs on | Model | Live behaviour |
 |---|---|---|---|
 | faster-whisper | GPU (CUDA) | `large-v3`, `int8_float16` (~3 GB VRAM) | Draft every ~1.5 s, final at each pause |
-| whisper.cpp | GPU (CUDA build) | `large-v3-turbo` GGML q5 (~2 GB VRAM) | Same as faster-whisper |
+| whisper.cpp | GPU (Vulkan build) | `large-v3-turbo` GGML q5 (~2 GB VRAM) | Same as faster-whisper |
 | Vosk | CPU | `vosk-model-en-us-0.22` + `vosk-model-fa-0.42` | True streaming, words appear instantly |
 
 8 GB of VRAM (shared with the desktop) is too little for two fp16 `large-v3` models at
@@ -82,7 +82,7 @@ s2t file recording.mp3 --lang auto --out result.srt
 s2t devices
 s2t record --source mic|system|both    # WAV files + level meters
 s2t models                             # what is ready; never downloads
-scripts/download_models.sh             # the only thing that downloads models
+scripts/setup.sh                       # the only thing that downloads or installs
 ```
 
 The live terminal view has three panes (Textual). Persian RTL rendering in terminals
@@ -111,4 +111,4 @@ S2T/
 3. Live segmenter, with the engines running in parallel and VRAM checked
 4. Terminal live UI
 5. Desktop app: comparison table, picking, editing, export
-6. History, `.desktop` launcher, setup script (virtual environment, whisper.cpp CUDA build)
+6. History, `.desktop` launcher

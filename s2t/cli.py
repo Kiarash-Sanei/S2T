@@ -21,7 +21,7 @@ from .capture import (
     live_stream,
 )
 from .engines import ENGINES
-from .models import ALL, DOWNLOAD_HINT, models_dir
+from .models import ALL, SETUP_HINT, models_dir
 from .session import compare, to_srt, to_txt
 
 METER_WIDTH = 20
@@ -171,7 +171,7 @@ def cmd_models(args: argparse.Namespace) -> int:
     for name, engine in ENGINES.items():
         print(f"  {name:<15} {engine().problem() or 'ready'}")
     if not all(m.is_ready() for m in ALL):
-        print(f"\nTo download the missing models, {DOWNLOAD_HINT}")
+        print(f"\nTo set up what is missing, {SETUP_HINT}")
     return 0
 
 

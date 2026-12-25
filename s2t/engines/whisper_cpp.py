@@ -19,7 +19,7 @@ import uuid
 import wave
 
 from ..capture import RATE, SAMPLE_BYTES
-from ..models import DOWNLOAD_HINT, ROOT, WHISPER_CPP
+from ..models import ROOT, SETUP_HINT, WHISPER_CPP
 from .base import Engine, EngineError, Segment, Transcript
 
 LOAD_TIMEOUT = 120
@@ -43,11 +43,11 @@ class WhisperCpp(Engine):
     def problem(self, language: str | None = None) -> str | None:
         server = find_server()
         if server is None:
-            return "whisper-server is not built; see README"
+            return f"whisper-server is not built; {SETUP_HINT} {WHISPER_CPP.key}"
         if not os.access(server, os.X_OK):
             return f"{server} is not a program"
         if not WHISPER_CPP.is_ready():
-            return f"model is missing; {DOWNLOAD_HINT} {WHISPER_CPP.key}"
+            return f"model is missing; {SETUP_HINT} {WHISPER_CPP.key}"
         return None
 
     def load(self, language: str | None) -> None:

@@ -10,7 +10,7 @@ import importlib.util
 import json
 
 from ..capture import RATE
-from ..models import DOWNLOAD_HINT, VOSK
+from ..models import PACKAGE_HINT, SETUP_HINT, VOSK
 from .base import Engine, Segment, Transcript
 
 BLOCK = 8000  # bytes: a quarter of a second, so sentence ends are noticed
@@ -31,11 +31,11 @@ class Vosk(Engine):
 
     def problem(self, language: str | None = None) -> str | None:
         if importlib.util.find_spec("vosk") is None:
-            return "Python package vosk is not installed"
+            return f"Python package is not installed; {PACKAGE_HINT}"
         if language and not VOSK[language].is_ready():
-            return f"model is missing; {DOWNLOAD_HINT} {VOSK[language].key}"
+            return f"model is missing; {SETUP_HINT} {VOSK[language].key}"
         if not self._languages(language):
-            return f"models are missing; {DOWNLOAD_HINT} vosk-en vosk-fa"
+            return f"models are missing; {SETUP_HINT} vosk-en vosk-fa"
         return None
 
     def load(self, language: str | None) -> None:

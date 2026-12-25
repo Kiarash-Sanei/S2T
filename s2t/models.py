@@ -1,5 +1,5 @@
 """Where the models live and whether they are present. Never downloads anything;
-that is done only by scripts/download_models.sh, which the user runs."""
+that is done only by scripts/setup.sh, which the user runs."""
 
 from __future__ import annotations
 
@@ -8,7 +8,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-DOWNLOAD_HINT = "run scripts/download_models.sh"
+SETUP_HINT = "run scripts/setup.sh"
+PACKAGE_HINT = "run scripts/setup.sh, then use .venv/bin/s2t"
 
 
 def models_dir() -> Path:
@@ -17,7 +18,7 @@ def models_dir() -> Path:
 
 @dataclass(frozen=True)
 class Model:
-    key: str  # also the name used by download_models.sh
+    key: str  # also the name used by setup.sh
     folder: str
     files: tuple[str, ...]  # empty when the whole folder is unpacked at once
     download_mb: int
