@@ -2,16 +2,15 @@
 
 from __future__ import annotations
 
-import bisect
 import contextlib
 import curses
 import locale
 import queue
 import time
 import unicodedata
-from dataclasses import dataclass, field
 
-from .live import LiveSession, Result
+from .board import Board, Row, clock, is_rtl
+from .live import LiveSession
 from .meter import meter
 
 LABEL_WIDTH = 16  # of the engine names in the stacked layout
@@ -55,79 +54,14 @@ def wrap(text: str, width: int) -> list[str]:
     return [*lines, line] if line else lines or [""]
 
 
-def is_rtl(text: str) -> bool:
-    """Whether the first letter is written right to left."""
-    for char in text:
-        if (direction := unicodedata.bidirectional(char)) in ("L", "R", "AL"):
-            return direction != "L"
-    return False
-
-
 def fit(text: str, width: int, rtl: bool = False) -> str:
     """Pad to exactly `width` cells; Persian starts at the right edge."""
     padding = " " * max(0, width - width_of(text))
     return padding + text if rtl else text + padding
 
 
-def clock(seconds: float) -> str:
-    return f"{int(seconds) // 60:02}:{int(seconds) % 60:02}"
-
-
-@dataclass
-class Row:
-    id: int
-    speaker: str
-    start: float
-    end: float
-    results: dict[str, Result] = field(default_factory=dict)
-    drawn: tuple | None = None  # (width, stacked, lines) of the last drawing
-
-    def cell(self, label: str) -> tuple[str, str]:
-        result = self.results.get(label)
-        if result is None:
-            return "…", "draft"
-        if result.error:
-            return f"failed: {result.error}", "error"
-        if not result.final:
-            return f"{result.text} …".strip(), "draft"
-        return (result.text, "text") if result.text else ("(no speech found)", "draft")
-
-
-class Board:
-    """All utterances so far, in the order they were spoken."""
-
-    def __init__(self, labels: list[str]):
-        self.labels = labels
-        self.rows: list[Row] = []
-        self._by_id: dict[int, Row] = {}
-
-    def add(self, result: Result) -> None:
-        row = self._by_id.get(result.utterance)
-        if row is None:
-            row = Row(result.utterance, result.speaker, result.start, result.end)
-            self._by_id[row.id] = row
-            bisect.insort(self.rows, row, key=lambda r: (r.start, r.id))
-        # A final time is exact; until then, show the longest draft.
-        finals = any(r.final for r in row.results.values())
-        if result.final or (not finals and result.end > row.end):
-            row.end = result.end
-        row.results[result.label] = result
-        row.drawn = None
-
-    def latency(self, label: str) -> float | None:
-        """Average delay of the last ten final texts."""
-        found = []
-        for row in reversed(self.rows):
-            result = row.results.get(label)
-            if result and result.final and not result.error:
-                found.append(result.latency)
-                if len(found) == 10:
-                    break
-        return sum(found) / len(found) if found else None
-
-    def heading(self, label: str) -> str:
-        latency = self.latency(label)
-        return label if latency is None else f"{label} {latency:.1f}s"
+class ScreenBoard(Board):
+    """A board that can draw itself as lines of text."""
 
     def column_width(self, width: int) -> int:
         count = len(self.labels)
@@ -181,7 +115,7 @@ class Screen:
         self._begin = time.monotonic()
         self._above = 0  # lines scrolled up from the newest; 0 follows the speech
         self._total = 0
-        self.board = Board(session.labels)
+        self.board = ScreenBoard(session.labels)
         self.stopping = False
         self._styles = self._make_styles()
 

@@ -46,6 +46,17 @@ def gpu_memory() -> tuple[int, int] | None:
         return None
 
 
+def memory_warning(engines: list[Engine], language: str | None) -> str | None:
+    """A warning if the usable engines probably do not fit on the GPU together."""
+    needed = sum(e.gpu_mb for e in engines if not e.problem(language))
+    memory = gpu_memory() if needed else None
+    if memory is None or memory[1] - memory[0] >= needed:
+        return None
+    return (f"about {needed} MB of GPU memory is needed, but only "
+            f"{memory[1] - memory[0]} MB is free. If loading fails, close other "
+            "programs or use fewer engines.")
+
+
 class _Worker(threading.Thread):
     """Runs one engine. Final utterances are never skipped; drafts are."""
 

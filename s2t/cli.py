@@ -9,6 +9,7 @@ import wave
 from datetime import datetime
 from pathlib import Path
 
+from .board import clock
 from .capture import (
     RATE,
     SAMPLE_BYTES,
@@ -22,12 +23,12 @@ from .capture import (
     live_stream,
 )
 from .engines import ENGINES, EngineError
-from .live import LiveSession, Result, gpu_memory
+from .live import LiveSession, Result, gpu_memory, memory_warning
 from .meter import METER_FLOOR_DB, meter
 from .models import ALL, SETUP_HINT, models_dir
 from .segmenter import detector_problem
 from .session import compare, to_srt, to_txt
-from .tui import clock, show
+from .tui import show
 
 STALL_SECONDS = 1.0
 
@@ -177,18 +178,14 @@ def cmd_live(args: argparse.Namespace) -> int:
     engines = [ENGINES[name]() for name in args.engine or ENGINES]
     streams = open_streams(args)
 
-    needed = sum(e.gpu_mb for e in engines if not e.problem(language))
-    memory = gpu_memory() if needed else None
-    if memory and memory[1] - memory[0] < needed:
-        print(f"warning: about {needed} MB of GPU memory is needed, but only "
-              f"{memory[1] - memory[0]} MB is free. If loading fails, close other "
-              "programs or choose one engine with --engine.", file=sys.stderr)
+    if warning := memory_warning(engines, language):
+        print(f"warning: {warning}", file=sys.stderr)
 
     print("Loading the engines...", flush=True)
     with LiveSession(engines, language, streams) as session:
         for name, why in session.failed.items():
             print(f"{name} is not taking part: {why}", file=sys.stderr)
-        if needed and (memory := gpu_memory()):
+        if memory := gpu_memory():
             print(f"GPU memory in use: {memory[0]} of {memory[1]} MB")
         if sys.stdout.isatty() and sys.stdin.isatty() and not args.plain:
             finished = live_screen(session, args, language)
@@ -242,6 +239,14 @@ def live_plain(session: LiveSession) -> bool:
             if len(results) == len(session.labels):
                 print_utterance([results[label] for label in session.labels])
                 del waiting[result.utterance]
+
+
+def cmd_app(args: argparse.Namespace) -> int:
+    try:
+        from .app import main as run_app
+    except (ImportError, ValueError) as exc:
+        raise EngineError(f"the desktop app needs GTK ({exc}); {SETUP_HINT}") from exc
+    return run_app()
 
 
 def cmd_models(args: argparse.Namespace) -> int:
@@ -299,6 +304,9 @@ def build_parser() -> argparse.ArgumentParser:
     live.add_argument("--plain", action="store_true",
                       help="print finished sentences instead of the full screen")
     live.set_defaults(run=cmd_live)
+
+    app = commands.add_parser("app", help="open the desktop app")
+    app.set_defaults(run=cmd_app)
 
     models = commands.add_parser("models", help="show which models and engines are ready")
     models.set_defaults(run=cmd_models)

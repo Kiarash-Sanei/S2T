@@ -4,7 +4,8 @@ A local, offline speech-to-text tool for **English and Persian (فارسی)**. I
 engines on the same audio and shows their outputs side by side so you can pick the
 best one. It uses no cloud APIs and no tokens.
 
-> Status: milestones 1 (audio capture), 2 (engines on a file), 3 (live) and 4 (terminal screen) are written.
+> Status: milestones 1 (audio capture), 2 (engines on a file), 3 (live),
+> 4 (terminal screen) and 5 (desktop app) are written.
 > The engines are tested only with stand-ins: no packages or models are installed yet.
 
 ## Target machine
@@ -60,7 +61,7 @@ version **for each sentence**.
 English / فارسی / Auto. In Auto mode Whisper detects the language per segment, and
 Vosk runs both its English and Persian models (it cannot detect language itself).
 
-## Desktop app (PySide6 / Qt, native, no web)
+## Desktop app (GTK 4 and libadwaita, already part of Ubuntu; no web)
 
 - Top bar: source (Mic / System / Both / File), language, Start / Stop, level meters
 - Main area: a table with one row per segment. Columns: time, speaker (Me/Them),
@@ -94,15 +95,18 @@ that contains Persian. The app is the main place for reading Persian.
 ```
 S2T/
   s2t/
-    capture.py      PipeWire mic / monitor / file, Me/Them streams
-    segmenter.py    Silero VAD
+    capture.py      PipeWire mic / system audio / file, Me and Them streams
+    segmenter.py    cuts speech into sentences (Silero VAD)
     engines/        base.py, faster_whisper.py, whisper_cpp.py, vosk.py
-    session.py      runs engines in parallel, aligns results, history DB
-    app/            PySide6 UI
-    tui.py          terminal UI
+    live.py         runs the engines in parallel on live audio
+    session.py      runs the engines on a whole file, SRT output
+    board.py        results per sentence, picks, edits, transcript
+    app.py          GTK desktop app
+    tui.py          terminal screen
+    models.py       where the models are, and whether they are present
     cli.py
-  models/           git-ignored, downloaded only on request
-  s2t.desktop
+  scripts/setup.sh  installs and downloads everything
+  models/           git-ignored
 ```
 
 ## Milestones
@@ -111,5 +115,5 @@ S2T/
 2. ✅ The three engines transcribing a file, with output in the terminal
 3. ✅ Live segmenter, with the engines running in parallel and VRAM checked
 4. ✅ Terminal live UI
-5. Desktop app: comparison table, picking, editing, export
+5. ✅ Desktop app: comparison table, picking, editing, export
 6. History, `.desktop` launcher

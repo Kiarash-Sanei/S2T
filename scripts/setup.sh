@@ -89,7 +89,8 @@ unpack() { # zip path; the zip holds one folder with the zip's name
 
 setup_python() {
     echo "Installing Python packages into .venv"
-    [[ -x $ROOT/.venv/bin/python ]] || python3 -m venv "$ROOT/.venv"
+    # The desktop app uses the GTK packages of the system.
+    [[ -x $ROOT/.venv/bin/python ]] || python3 -m venv "$ROOT/.venv" --system-site-packages
     "$ROOT/.venv/bin/python" -m pip install --quiet --editable "$ROOT[$extras]"
 }
 
@@ -134,7 +135,7 @@ done
 (( EUID != 0 )) || die "run this without sudo; it asks for it only where needed"
 
 # System packages
-needed=(curl ffmpeg git pipewire-bin python3-venv unzip)
+needed=(curl ffmpeg gir1.2-adw-1 gir1.2-gtk-4.0 git pipewire-bin python3-gi python3-venv unzip)
 if wants whisper.cpp; then needed+=(cmake g++ glslc libvulkan-dev spirv-headers); fi
 missing=()
 for package in "${needed[@]}"; do

@@ -1,7 +1,9 @@
 import unittest
 
 from s2t.live import Result
-from s2t.tui import Board, fit, is_rtl, width_of, wrap
+from s2t.board import is_rtl
+from s2t.tui import ScreenBoard as Board
+from s2t.tui import fit, width_of, wrap
 
 PERSIAN = "می‌خواهم این جمله را ببینم"
 

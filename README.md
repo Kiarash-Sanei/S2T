@@ -4,8 +4,8 @@ A local, offline speech-to-text tool for English and Persian. It compares three
 engines (faster-whisper, whisper.cpp and Vosk) side by side, from your microphone,
 from system audio, or from files.
 
-Status: audio capture works. File and live transcription are written but not yet
-tried with real models. There is no desktop app yet. See [PLAN.md](PLAN.md).
+Status: everything below is written, but transcription has not been tried with real
+models yet. See [PLAN.md](PLAN.md).
 
 ## Usage
 
@@ -13,6 +13,7 @@ Run the setup below first. Without it, `devices` and `record` already work as
 `python3 -m s2t record`, given Python 3.12+ and PipeWire.
 
 ```bash
+.venv/bin/s2t app                      # open the desktop app
 .venv/bin/s2t devices                  # list microphones and outputs
 .venv/bin/s2t record                   # microphone (Me) + system audio (Them)
 .venv/bin/s2t record --source system   # only what the computer is playing
@@ -26,9 +27,23 @@ Run the setup below first. Without it, `devices` and `record` already work as
 Recordings are saved as `me.wav` and `them.wav` in `recordings/<time>/`. Use
 headphones with both sources, or the microphone also picks up the speakers.
 
-### Live screen
+### Desktop app
 
-`live` opens a full screen that compares the engines while you speak. Unfinished text
+Choose what to transcribe (microphone, system audio, both, or a file) and the language,
+then press Start. Each sentence is a row with every engine's version next to each other.
+
+- Click a version to use it. **Use for all** above a column uses that engine everywhere,
+  except in sentences you edited.
+- Double-click the chosen version, or press the pencil, to correct it. Ctrl+Enter keeps
+  the change and Escape drops it. An empty text leaves the sentence out.
+- The transcript at the bottom is made of your choices. Copy it, or export it as `.srt`
+  or `.txt` (Ctrl+S). It is not saved anywhere until you do.
+
+Devices and engines are under the gear button.
+
+### Terminal screen
+
+`s2t live` opens a full screen that compares the engines while you speak. Unfinished text
 is dim, and each engine's average delay is shown at the top. When you stop, the text
 stays in the terminal.
 
