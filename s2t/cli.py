@@ -15,10 +15,14 @@ from .capture import (
     SILENCE_DB,
     Capture,
     CaptureError,
+    file_stream,
     level_db,
     list_devices,
     live_stream,
 )
+from .engines import ENGINES
+from .models import ALL, DOWNLOAD_HINT, models_dir
+from .session import compare, to_srt, to_txt
 
 METER_WIDTH = 20
 METER_FLOOR_DB = -60.0
@@ -113,6 +117,64 @@ def cmd_record(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_file(args: argparse.Namespace) -> int:
+    language = None if args.lang == "auto" else args.lang
+    engines = [ENGINES[name]() for name in args.engine or ENGINES]
+
+    outputs = {}
+    if args.out:
+        if args.out.suffix not in (".srt", ".txt"):
+            raise CaptureError("--out must end in .srt or .txt")
+        for label in (label for e in engines for label in e.labels(language)):
+            outputs[label] = args.out.with_name(f"{args.out.stem}.{label}{args.out.suffix}")
+            if outputs[label].exists():
+                raise CaptureError(f"{outputs[label]} already exists")
+
+    # Checked first, so a long file is not decoded for nothing.
+    problems = {e.name: e.problem(language) for e in engines}
+    if all(problems.values()):
+        for name, problem in problems.items():
+            print(f"{name}: {problem}", file=sys.stderr)
+        raise CaptureError("no engine can run yet")
+
+    with Capture([file_stream(args.path)]) as capture:
+        pcm = b"".join(chunk.pcm for chunk in capture.chunks())
+    if not pcm:
+        raise CaptureError(f"no audio in {args.path}")
+    print(f"{args.path}: {len(pcm) / (RATE * SAMPLE_BYTES):.1f}s of audio")
+
+    succeeded = False
+    for outcome in compare(engines, pcm, language):
+        if outcome.error:
+            print(f"\n── {outcome.engine} ── failed: {outcome.error}", flush=True)
+            continue
+        succeeded = True
+        for transcript in outcome.transcripts:
+            print(f"\n── {transcript.label} ── {transcript.language}, "
+                  f"{outcome.run_seconds:.1f}s (+{outcome.load_seconds:.1f}s loading)")
+            print(transcript.text or "(no speech found)", flush=True)
+            if transcript.label in outputs:
+                path = outputs[transcript.label]
+                convert = to_srt if path.suffix == ".srt" else to_txt
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(convert(transcript.segments), encoding="utf-8")
+                print(f"saved to {path}")
+    return 0 if succeeded else 1
+
+
+def cmd_models(args: argparse.Namespace) -> int:
+    print(f"Models in {models_dir()}")
+    for model in ALL:
+        state = "ready" if model.is_ready() else f"missing ({model.download_mb} MB download)"
+        print(f"  {model.key:<15} {state}")
+    print("\nEngines")
+    for name, engine in ENGINES.items():
+        print(f"  {name:<15} {engine().problem() or 'ready'}")
+    if not all(m.is_ready() for m in ALL):
+        print(f"\nTo download the missing models, {DOWNLOAD_HINT}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="s2t", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -127,6 +189,18 @@ def build_parser() -> argparse.ArgumentParser:
     record.add_argument("--seconds", type=float, help="stop after this many seconds")
     record.add_argument("--out", type=Path, help="folder (default: recordings/<time>)")
     record.set_defaults(run=cmd_record)
+
+    file = commands.add_parser("file", help="transcribe a file with every engine")
+    file.add_argument("path", type=Path)
+    file.add_argument("--lang", choices=("auto", "en", "fa"), default="auto")
+    file.add_argument("--engine", choices=tuple(ENGINES), action="append",
+                      help="use only this engine; can be repeated")
+    file.add_argument("--out", type=Path, metavar="NAME.srt|NAME.txt",
+                      help="also save each result, as NAME.<engine>.srt or .txt")
+    file.set_defaults(run=cmd_file)
+
+    models = commands.add_parser("models", help="show which models and engines are ready")
+    models.set_defaults(run=cmd_models)
     return parser
 
 

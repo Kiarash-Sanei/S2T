@@ -22,3 +22,6 @@ exports/
 .vscode/
 .idea/
 .DS_Store
+
+# whisper.cpp source and build
+vendor/
