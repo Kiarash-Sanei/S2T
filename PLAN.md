@@ -83,7 +83,8 @@ s2t file recording.mp3 --lang auto --out result.srt
 s2t devices
 s2t record --source mic|system|both    # WAV files + level meters
 s2t models                             # what is ready; never downloads
-scripts/setup.sh                       # the only thing that downloads or installs
+scripts/setup.sh                       # the only thing that downloads
+scripts/install-app.sh                 # the app menu entry and icon
 ```
 
 The live screen uses Python's own `curses`, so it needs no package. Engines are in
@@ -108,6 +109,8 @@ S2T/
     cli.py
   data/             app menu entry and icon
   scripts/setup.sh  installs and downloads everything
+  scripts/install-app.sh  puts the app in the app menu; downloads nothing
+  scripts/open-app.sh  what the app menu entry runs
   models/           git-ignored
 ```
 

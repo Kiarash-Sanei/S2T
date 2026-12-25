@@ -78,8 +78,8 @@ With `--lang auto`, Vosk gives one result per language because it cannot detect 
 
 ## Setup
 
-One script sets up everything: system packages, Python packages (in `.venv`), the
-whisper.cpp build, the speech models, and S2T in the app menu.
+There are two separate scripts. This one sets up what the engines need: system packages,
+Python packages (in `.venv`), the whisper.cpp build and the speech models.
 
 ```bash
 scripts/setup.sh
@@ -100,5 +100,18 @@ fails, the full details are in `setup.log`.
 
 Each engine works on its own, so you can start with one. The Whisper engines need an
 NVIDIA GPU with its driver installed; the CUDA toolkit is not needed.
+
+### App menu
+
+This one puts S2T in the app menu, with its icon, and opens it. It downloads nothing and
+does not need your password. You can run it before or after `setup.sh`, but no engine is
+ready until that has run.
+
+```bash
+scripts/install-app.sh
+```
+
+Run it again if you move the project folder. `--no-open` only installs, and `--remove`
+takes S2T out of the menu again.
 
 Tests: `python3 -m unittest discover -s tests`

@@ -151,17 +151,9 @@ class Setup(unittest.TestCase):
         self.assertEqual(self.run_script("--yes", "--no-models").returncode, 0)
         self.assertNotRegex(self.log.read_text(), "sudo|-m venv|clone|cmake -S")
 
-    def test_app_menu_entry(self):
+    def test_leaves_the_app_menu_alone(self):
         self.assertEqual(self.run_script("--yes", "--no-models").returncode, 0)
-        share = self.root.parent / "share"
-        entry = share / "applications/local.s2t.App.desktop"
-        self.assertTrue((share / "icons/hicolor/scalable/apps/local.s2t.App.svg").is_file())
-        path = str(self.root).replace("%", "%%")
-        self.assertIn(f'Exec="{path}/.venv/bin/s2t" app\n', entry.read_text())
-        if shutil.which("desktop-file-validate"):
-            check = subprocess.run(["desktop-file-validate", str(entry)],
-                                   capture_output=True, text=True)
-            self.assertEqual((check.returncode, check.stdout), (0, ""))
+        self.assertFalse((self.root.parent / "share").exists())
 
     def test_only_what_a_part_needs(self):
         self.assertEqual(self.run_script("--yes", "vosk-en", MISSING="glslc").returncode, 0)

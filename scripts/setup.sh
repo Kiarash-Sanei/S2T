@@ -262,23 +262,6 @@ setup_python() {
     end_section
 }
 
-# Step: app menu
-
-setup_launcher() {
-    local share=${XDG_DATA_HOME:-$HOME/.local/share} id=local.s2t.App
-    begin_step "App menu" 2
-    begin_section "Icon" 1
-    mkdir -p "$share/applications" "$share/icons/hicolor/scalable/apps"
-    cp "$ROOT/data/$id.svg" "$share/icons/hicolor/scalable/apps/$id.svg"
-    end_section
-    begin_section "Menu entry" 1
-    # In this file a % has to be doubled.
-    while IFS= read -r line; do
-        printf '%s\n' "${line//@S2T@/"${ROOT//\%/%%}/.venv/bin/s2t"}"
-    done <"$ROOT/data/$id.desktop" >"$share/applications/$id.desktop"
-    end_section
-}
-
 # Step: whisper.cpp
 
 setup_whisper_cpp() {
@@ -465,7 +448,6 @@ else
     size="under 50 MB" python_bytes=12000000
 fi
 echo "  Python packages in .venv: $size the first time"
-echo "  S2T in the app menu"
 if wants whisper.cpp; then echo "  whisper.cpp: downloaded and built in vendor/"; fi
 if (( ${#todo[@]} )); then
     echo "  Models: $((download / 1000000)) MB to download into $DIR"
@@ -492,7 +474,7 @@ if [[ -t 1 && ${TERM:-dumb} != dumb ]]; then
 fi
 export LC_ALL=C.UTF-8 # so that the messages of the tools can be recognized
 
-steps=2
+steps=1
 if (( ${#missing[@]} )); then
     steps=$((steps + 1))
     sudo -v || die "the system packages cannot be installed without your password"
@@ -503,7 +485,6 @@ if $fancy; then printf '\e[?25l'; fi # hide the cursor
 
 if (( ${#missing[@]} )); then setup_system; fi
 setup_python
-setup_launcher
 if wants whisper.cpp; then setup_whisper_cpp; fi
 if (( ${#todo[@]} )); then setup_models; fi
 
