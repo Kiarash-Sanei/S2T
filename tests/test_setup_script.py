@@ -29,7 +29,7 @@ def fake_zip():
     return data.getvalue()
 
 
-RECORD = 'echo "$(basename "$0") $*" >> "$LOG"\n'
+RECORD = 'echo "$(basename "$0") $*" >> "$CALLS"\n'
 COMMANDS = {
     "sudo": "",
     "dpkg-query": '[[ " $MISSING " == *" ${@: -1} "* ]] || echo "install ok installed"',
@@ -102,7 +102,7 @@ class Setup(unittest.TestCase):
 
     def run_script(self, *args, **extra):
         env = {**os.environ, "S2T_MODELS": str(self.models), "no_proxy": "127.0.0.1",
-               "PATH": f"{self.bin}:{os.environ['PATH']}", "LOG": str(self.log),
+               "PATH": f"{self.bin}:{os.environ['PATH']}", "CALLS": str(self.log),
                "XDG_DATA_HOME": str(self.root.parent / "share"), "MISSING": "", "COMMIT": self.commit, **extra}
         return subprocess.run(["bash", str(self.script), *args], env=env, text=True,
                               stdin=subprocess.DEVNULL, capture_output=True, timeout=50)
@@ -143,7 +143,7 @@ class Setup(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.server.requests, [])
         log = self.log.read_text()
-        self.assertIn("sudo apt-get install -y cmake glslc\n", log)
+        self.assertIn("apt-get -o APT::Status-Fd=1 install -y cmake glslc\n", log)
         self.assertIn(f"--editable {self.root}[live,faster-whisper,vosk]\n", log)
         self.assertIn("-DGGML_VULKAN=ON", log)
         self.assertTrue((self.root / "vendor/whisper.cpp/build/bin/whisper-server").is_file())

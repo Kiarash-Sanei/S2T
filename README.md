@@ -89,6 +89,9 @@ It lists what it will do and asks before it starts. The full setup downloads abo
 8 GB and needs up to 16 GB of disk space. Run it again to continue after an
 interruption; finished parts are skipped.
 
+Every step shows a progress bar, with one below it for each of its parts. If something
+fails, the full details are in `setup.log`.
+
 | Command | Sets up |
 |---|---|
 | `scripts/setup.sh` | everything |

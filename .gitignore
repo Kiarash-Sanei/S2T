@@ -25,3 +25,6 @@ exports/
 
 # whisper.cpp source and build
 vendor/
+
+# Log of scripts/setup.sh
+setup.log
