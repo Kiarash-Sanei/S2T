@@ -9,12 +9,11 @@ import tempfile
 import time
 import unittest
 from datetime import datetime
-from pathlib import Path
 from unittest import mock
 
 from s2t import cli
 from s2t.board import Document
-from s2t.history import History, Recorder, history_path, picks_text
+from s2t.history import History, Recorder, history_path
 from s2t.live import Result
 
 
@@ -82,16 +81,6 @@ class Histories(unittest.TestCase):
         self.assertEqual(oldest.preview, "old")
         self.assertLess(abs((datetime.now() - newest.started).total_seconds()), 5)
 
-    def test_only_picks_by_hand_are_counted(self):
-        document, recorder = self.record(*(result(i, label, "t", "fa") for i in range(1, 6)
-                                           for label in ("a", "b")))
-        for row, label in zip(document.rows, ("b", "b", "a", "b")):
-            document.pick(row, label)
-        recorder.save(document.rows)
-        self.assertEqual(self.history.picks(), {"fa": {"b": 3, "a": 1}})
-        self.assertEqual(picks_text(self.history.picks()),
-                         ["Persian: b 75% (3 of 4), a 25% (1 of 4)"])
-
     def test_deleted_text_is_really_gone(self):
         _, recorder = self.record(result(1, "a", "very-private-words"))
         _, other = self.record(result(1, "a", "kept"))
@@ -147,7 +136,6 @@ class Histories(unittest.TestCase):
         recorder.save(document.rows)
         text = self.run_cli()[1]
         self.assertIn("mic, Auto, sentences: 1", text)
-        self.assertIn("English: a 100% (1 of 1)", text)
         self.assertIn("-->", self.run_cli(str(recorder.id), "--srt")[1])
         self.assertEqual(self.run_cli("99")[0], 1)
 

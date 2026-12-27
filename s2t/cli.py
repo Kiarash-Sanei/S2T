@@ -23,13 +23,13 @@ from .capture import (
     list_devices,
     live_stream,
 )
-from .engines import ENGINES, EngineError
-from .history import LANGUAGE_NAMES, History, Recorder, picks_text
-from .live import LiveSession, Result, gpu_memory, memory_warning
+from .engine import Engine, EngineError
+from .history import LANGUAGE_NAMES, History, Recorder
+from .live import LiveSession, Result
 from .meter import METER_FLOOR_DB, meter
-from .models import ALL, SETUP_HINT, models_dir
+from .models import MODEL, SETUP_HINT
 from .segmenter import detector_problem
-from .session import compare, to_srt, to_txt
+from .subtitles import to_srt, to_txt
 from .tui import show
 
 STALL_SECONDS = 1.0
@@ -123,73 +123,52 @@ def cmd_record(args: argparse.Namespace) -> int:
 
 
 def cmd_file(args: argparse.Namespace) -> int:
-    language = None if args.lang == "auto" else args.lang
-    engines = [ENGINES[name]() for name in args.engine or ENGINES]
-
-    outputs = {}
     if args.out:
         if args.out.suffix not in (".srt", ".txt"):
             raise CaptureError("--out must end in .srt or .txt")
-        for label in (label for e in engines for label in e.labels(language)):
-            outputs[label] = args.out.with_name(f"{args.out.stem}.{label}{args.out.suffix}")
-            if outputs[label].exists():
-                raise CaptureError(f"{outputs[label]} already exists")
-
+        if args.out.exists():
+            raise CaptureError(f"{args.out} already exists")
     # Checked first, so a long file is not decoded for nothing.
-    problems = {e.name: e.problem(language) for e in engines}
-    if all(problems.values()):
-        for name, problem in problems.items():
-            print(f"{name}: {problem}", file=sys.stderr)
-        raise CaptureError("no engine can run yet")
+    engine = Engine()
+    if problem := engine.problem():
+        raise EngineError(problem)
 
     with Capture([file_stream(args.path)]) as capture:
         pcm = b"".join(chunk.pcm for chunk in capture.chunks())
     if not pcm:
         raise CaptureError(f"no audio in {args.path}")
-    print(f"{args.path}: {len(pcm) / (RATE * SAMPLE_BYTES):.1f}s of audio")
+    print(f"{args.path}: {len(pcm) / (RATE * SAMPLE_BYTES):.1f}s of audio", flush=True)
 
-    succeeded = False
-    for outcome in compare(engines, pcm, language):
-        if outcome.error:
-            print(f"\n── {outcome.engine} ── failed: {outcome.error}", flush=True)
-            continue
-        succeeded = True
-        for transcript in outcome.transcripts:
-            print(f"\n── {transcript.label} ── {transcript.language}, "
-                  f"{outcome.run_seconds:.1f}s (+{outcome.load_seconds:.1f}s loading)")
-            print(transcript.text or "(no speech found)", flush=True)
-            if transcript.label in outputs:
-                path = outputs[transcript.label]
-                convert = to_srt if path.suffix == ".srt" else to_txt
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(convert(transcript.segments), encoding="utf-8")
-                print(f"saved to {path}")
-    return 0 if succeeded else 1
+    begin = time.monotonic()
+    try:
+        engine.load()
+        transcript = engine.transcribe(pcm, None if args.lang == "auto" else args.lang)
+    except Exception as exc:  # the engine can raise all kinds of errors
+        raise EngineError(f"transcribing failed: {exc or type(exc).__name__}") from exc
+    finally:
+        engine.close()
+    language = LANGUAGE_NAMES.get(transcript.language, transcript.language)
+    print(f"{language}, transcribed in {time.monotonic() - begin:.1f}s\n")
+    print(to_txt(transcript.segments) or "(no speech found)\n", end="", flush=True)
+    if args.out:
+        convert = to_srt if args.out.suffix == ".srt" else to_txt
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(convert(transcript.segments), encoding="utf-8")
+        print(f"\nSaved to {args.out}")
+    return 0
 
 
-def print_utterance(results: list[Result]) -> None:
-    first = results[0]
-    print(f"\n[{clock(first.start)}-{clock(first.end)}] {first.speaker}")
-    for r in results:
-        text = f"failed: {r.error}" if r.error else r.text or "(no speech found)"
-        print(f"  {r.label:<15}{r.latency:5.1f}s  {text}", flush=True)
+def print_result(r: Result) -> None:
+    text = f"failed: {r.error}" if r.error else r.text or "(no speech found)"
+    print(f"\n[{clock(r.start)}-{clock(r.end)}] {r.speaker}\n  {text}", flush=True)
 
 
 def cmd_live(args: argparse.Namespace) -> int:
     language = None if args.lang == "auto" else args.lang
-    engines = [ENGINES[name]() for name in args.engine or ENGINES]
     streams = open_streams(args)
-
-    if warning := memory_warning(engines, language):
-        print(f"warning: {warning}", file=sys.stderr)
-
     history = None if args.no_history else open_history()
-    print("Loading the engines...", flush=True)
-    with LiveSession(engines, language, streams) as session:
-        for name, why in session.failed.items():
-            print(f"{name} is not taking part: {why}", file=sys.stderr)
-        if memory := gpu_memory():
-            print(f"GPU memory in use: {memory[0]} of {memory[1]} MB")
+    print("Loading the engine...", flush=True)
+    with LiveSession(Engine(), language, streams) as session:
         if sys.stdout.isatty() and sys.stdin.isatty() and not args.plain:
             finished = live_screen(session, args, history)
         else:
@@ -218,19 +197,12 @@ def report(recorder: Recorder) -> None:
 
 def live_screen(session: LiveSession, args: argparse.Namespace,
                 history: History | None) -> bool:
-    # Terminals reorder right-to-left text over the whole line, which would mix up
-    # columns next to each other. So use columns only when no Persian is expected.
-    stacked = args.layout == "lines" or (args.layout is None and args.lang != "en")
-    note = args.lang
-    if session.failed:
-        note += f"  not running: {', '.join(session.failed)}"
-    screen, finished = show(session, stacked, note, history, args.source, args.lang)
+    screen, finished = show(session, history, args.source, args.lang)
     # The screen is gone now, so leave the text in the terminal.
     for row in screen.board.rows:
-        results = [row.results[x] for x in session.labels
-                   if x in row.results and row.results[x].final]
-        if results:
-            print_utterance(results)
+        for result in row.results.values():
+            if result.final:
+                print_result(result)
     if not finished:
         print("\nStopped without the last results.")
     report(screen.recorder)
@@ -239,7 +211,7 @@ def live_screen(session: LiveSession, args: argparse.Namespace,
 
 def live_plain(session: LiveSession, args: argparse.Namespace,
                history: History | None) -> bool:
-    """Print each utterance once every engine is done with it."""
+    """Print each utterance once it is finished."""
     print("Listening. Press Ctrl+C to stop.", flush=True)
     document = Document(session.labels)
     recorder = Recorder(history, document, args.source, args.lang)
@@ -260,10 +232,8 @@ def live_plain(session: LiveSession, args: argparse.Namespace,
             report(recorder)
             return True
         if result.final:
-            row = document.add(result)
-            recorder.save([row])
-            if len(row.results) == len(session.labels):
-                print_utterance([row.results[label] for label in session.labels])
+            recorder.save([document.add(result)])
+            print_result(result)
 
 
 def cmd_history(args: argparse.Namespace) -> int:
@@ -275,7 +245,7 @@ def cmd_history(args: argparse.Namespace) -> int:
                 raise EngineError(f"there is no session {args.id} in the history")
             print(document.to_srt() if args.srt else document.to_txt(), end="")
             return 0
-        sessions, picks = history.sessions(), history.picks()
+        sessions = history.sessions()
     except (sqlite3.Error, OSError) as exc:
         raise EngineError(f"cannot read the history: {exc}") from exc
     for s in sessions:
@@ -284,10 +254,6 @@ def cmd_history(args: argparse.Namespace) -> int:
               f"{LANGUAGE_NAMES.get(s.language, s.language)}, sentences: {s.sentences}  {preview}")
     if not sessions:
         print("The history is empty.")
-    if picks:
-        print("\nPicked by hand")
-        for line in picks_text(picks):
-            print(f"  {line}")
     return 0
 
 
@@ -300,15 +266,12 @@ def cmd_app(args: argparse.Namespace) -> int:
 
 
 def cmd_models(args: argparse.Namespace) -> int:
-    print(f"Models in {models_dir()}")
-    for model in ALL:
-        state = "ready" if model.is_ready() else f"missing ({model.download_mb} MB download)"
-        print(f"  {model.key:<15} {state}")
-    print("\nEngines")
-    for name, engine in ENGINES.items():
-        print(f"  {name:<15} {engine().problem() or 'ready'}")
-    print(f"  {'live speech':<15} {detector_problem() or 'ready'}")
-    if not all(m.is_ready() for m in ALL):
+    state = "ready" if MODEL.is_ready() else f"missing ({MODEL.download_mb} MB download)"
+    engine, voice = Engine().problem(), detector_problem()
+    print(f"Model in {MODEL.path}: {state}")
+    print(f"  {'speech engine':<15} {engine or 'ready'}")
+    print(f"  {'live speech':<15} {voice or 'ready'}")
+    if engine or voice:
         print(f"\nTo set up what is missing, {SETUP_HINT}")
     return 0
 
@@ -319,10 +282,8 @@ def add_source_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--system", metavar="NAME", help="output name from `s2t devices`")
 
 
-def add_engine_options(parser: argparse.ArgumentParser) -> None:
+def add_language_option(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--lang", choices=("auto", "en", "fa"), default="auto")
-    parser.add_argument("--engine", choices=tuple(ENGINES), action="append",
-                        help="use only this engine; can be repeated")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -338,19 +299,16 @@ def build_parser() -> argparse.ArgumentParser:
     record.add_argument("--out", type=Path, help="folder (default: recordings/<time>)")
     record.set_defaults(run=cmd_record)
 
-    file = commands.add_parser("file", help="transcribe a file with every engine")
+    file = commands.add_parser("file", help="transcribe a file")
     file.add_argument("path", type=Path)
-    add_engine_options(file)
+    add_language_option(file)
     file.add_argument("--out", type=Path, metavar="NAME.srt|NAME.txt",
-                      help="also save each result, as NAME.<engine>.srt or .txt")
+                      help="also save the result")
     file.set_defaults(run=cmd_file)
 
     live = commands.add_parser("live", help="transcribe speech as it happens")
     add_source_options(live)
-    add_engine_options(live)
-    live.add_argument("--layout", choices=("columns", "lines"),
-                      help="engines side by side, or one per line (default: columns "
-                           "for --lang en, otherwise lines)")
+    add_language_option(live)
     live.add_argument("--plain", action="store_true",
                       help="print finished sentences instead of the full screen")
     live.add_argument("--no-history", action="store_true",
@@ -365,7 +323,7 @@ def build_parser() -> argparse.ArgumentParser:
     app = commands.add_parser("app", help="open the desktop app")
     app.set_defaults(run=cmd_app)
 
-    models = commands.add_parser("models", help="show which models and engines are ready")
+    models = commands.add_parser("models", help="show whether the model and the engine are ready")
     models.set_defaults(run=cmd_models)
     return parser
 

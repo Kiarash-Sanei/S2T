@@ -1,51 +1,48 @@
 # S2T — Plan
 
-A local, offline speech-to-text tool for **English and Persian (فارسی)**. It runs three
-engines on the same audio and shows their outputs side by side so you can pick the
-best one. It uses no cloud APIs and no tokens.
+A local, offline speech-to-text tool for **English and Persian (فارسی)**. It uses no cloud
+APIs and no tokens. The only engine is TinyASR.
 
-> Status: milestones 1 (audio capture), 2 (engines on a file), 3 (live),
-> 4 (terminal screen), 5 (desktop app) and 6 (history, launcher) are all written.
-> The engines are tested only with stand-ins: no packages or models are installed yet.
+> Status: all milestones are written. The first versions compared faster-whisper,
+> whisper.cpp and Vosk; TinyASR replaced all three because it is far smaller and needs no
+> GPU.
 
 ## Target machine
 
 | Item | Value |
 |---|---|
 | OS | Ubuntu 26.04 LTS |
-| GPU | NVIDIA GeForce RTX 4060 Laptop, **8 GB VRAM**, driver 580 |
 | Audio | PipeWire (`pw-record` available, no `pactl`) |
 | Python | System 3.14, in a virtual environment. All packages have wheels for it |
-| GPU libraries | faster-whisper uses the pip cuBLAS wheel. whisper.cpp is built with Vulkan (5 MB of packages), because Ubuntu's CUDA toolkit is 2.5 GB and does not support GCC 15 |
 
-## Engines
+## Engine
 
-| Engine | Runs on | Model | Live behaviour |
-|---|---|---|---|
-| faster-whisper | GPU (CUDA) | `large-v3`, `int8_float16` (~3 GB VRAM) | Draft every ~1.5 s, final at each pause |
-| whisper.cpp | GPU (Vulkan build) | `large-v3-turbo` GGML q5 (~2 GB VRAM) | Same as faster-whisper |
-| Vosk | CPU | `vosk-model-en-us-0.22` + `vosk-model-fa-0.42` | True streaming, words appear instantly |
+| Item | Value |
+|---|---|
+| Engine | TinyASR (Rust), through the Python package `tinyasr` |
+| Model | `en-fa`, 30 MB, for both languages; the Persian-only model was not better in our test |
+| Runs on | CPU, 4 threads: about 0.2 s for 10 s of speech |
+| Live | The whole sentence is transcribed again every ~0.5 s, and once more at the pause |
+| License | GPL-3.0-or-later, so S2T has it too |
 
-8 GB of VRAM (shared with the desktop) is too little for two fp16 `large-v3` models at
-once, so the defaults are quantized. Model choice is configurable per engine.
+TinyASR's own streaming mode is not used: it was more than ten times slower here, and its
+authors say it is less accurate than the full pass.
 
-None of the engines train or learn from use. They are pretrained models used for
-inference only, and audio never leaves the machine. Fine-tuning is out of scope.
+Two things are done around it, in `engine.py`. Quiet audio is made louder first, because
+words are missed in it otherwise. When nothing is recognized, it tries again without the
+first second, which rarely makes it miss everything.
+
+The model does not learn from use, and audio never leaves the machine.
 
 ## Architecture
 
 ```
-Audio source ──► Capture ──► Shared segmenter (Silero VAD) ──► same chunk to all 3 engines
-(mic / system /                cuts speech at pauses           ├─ faster-whisper (GPU)
- both / file)                                                  ├─ whisper.cpp   (GPU)
-                                                               └─ Vosk          (CPU)
-                                                                      │
-                                     Results aligned per segment ─────┴─► Desktop app / Terminal
+Audio source ──► Capture ──► Segmenter (Silero VAD) ──► TinyASR ──► Desktop app / Terminal
+(mic / system /                cuts speech at pauses                       │
+ both / file)                                                          History
 ```
 
-One VAD cuts the audio into segments, and each segment goes to all three engines.
-Each sentence becomes one row with three versions, so the user picks the best
-version **for each sentence**.
+A file given to `s2t file` skips the segmenter and is transcribed as a whole.
 
 ## Audio capture (PipeWire)
 
@@ -58,21 +55,18 @@ version **for each sentence**.
 
 ## Language
 
-English / فارسی / Auto. In Auto mode Whisper detects the language per segment, and
-Vosk runs both its English and Persian models (it cannot detect language itself).
+English / فارسی / Auto. In Auto mode the engine tells the two languages apart.
 
 ## Desktop app (GTK 4 and libadwaita, already part of Ubuntu; no web)
 
 - Top bar: source (Mic / System / Both / File), language, Start / Stop, level meters
-- Main area: a table with one row per segment. Columns: time, speaker (Me/Them),
-  faster-whisper, whisper.cpp, Vosk
+- Main area: one row per sentence, with the time and speaker (Me/Them)
   - Draft text is grey and turns black when final. Persian is rendered right-to-left
-  - Click a cell to pick it for that row, double-click to edit it
-  - "Use this column for all"
-- Per-engine latency is shown
-- Bottom: the final transcript assembled from the picked cells
+  - Double-click to edit
+  - Old transcripts of several engines have one column for each, to pick from
+- Bottom: the final transcript assembled from the sentences
 - Export to `.txt` / `.srt`, and copy to clipboard
-- History in local SQLite: sessions, all outputs, picks, and per-language win stats
+- History in local SQLite: sessions, text and corrections
 - `.desktop` launcher in the Ubuntu app menu
 
 ## Terminal
@@ -87,9 +81,8 @@ scripts/setup.sh                       # the only thing that downloads
 scripts/install-app.sh                 # the app menu entry and icon
 ```
 
-The live screen uses Python's own `curses`, so it needs no package. Engines are in
-columns for English and one per line otherwise, because terminals reorder a whole line
-that contains Persian. The app is the main place for reading Persian.
+The live screen uses Python's own `curses`, so it needs no package. The app is the main
+place for reading Persian.
 
 ## Layout
 
@@ -98,14 +91,14 @@ S2T/
   s2t/
     capture.py      PipeWire mic / system audio / file, Me and Them streams
     segmenter.py    cuts speech into sentences (Silero VAD)
-    engines/        base.py, faster_whisper.py, whisper_cpp.py, vosk.py
-    live.py         runs the engines in parallel on live audio
-    session.py      runs the engines on a whole file, SRT output
-    board.py        results per sentence, picks, edits, transcript
+    engine.py       TinyASR
+    live.py         runs the engine on live audio
+    subtitles.py    SRT and text output
+    board.py        sentences, edits, transcript
     app.py          GTK desktop app
     tui.py          terminal screen
-    history.py      past transcripts and pick statistics (SQLite)
-    models.py       where the models are, and whether they are present
+    history.py      past transcripts (SQLite)
+    models.py       where the model is, and whether it is present
     cli.py
   data/             app menu entry and icon
   scripts/setup.sh  installs and downloads everything
@@ -117,8 +110,9 @@ S2T/
 ## Milestones
 
 1. ✅ Capture: mic, system monitor and both, with level meters (`s2t devices`, test recording)
-2. ✅ The three engines transcribing a file, with output in the terminal
-3. ✅ Live segmenter, with the engines running in parallel and VRAM checked
+2. ✅ Transcribing a file, with output in the terminal
+3. ✅ Live segmenter and transcription
 4. ✅ Terminal live UI
-5. ✅ Desktop app: comparison table, picking, editing, export
+5. ✅ Desktop app: sentences, editing, export
 6. ✅ History, `.desktop` launcher
+7. ✅ TinyASR as the only engine

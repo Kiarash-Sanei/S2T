@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Put S2T in the app menu, with its icon, and open it. This downloads and installs
-# nothing else: the engines and models come from setup.sh, before or after this.
+# nothing else: the speech engine comes from setup.sh, before or after this.
 # Safe to run again, and needed again if the project folder is moved.
 set -euo pipefail
 
@@ -9,7 +9,7 @@ usage() {
 Usage: scripts/install-app.sh [--no-open | --remove]
 
   --no-open   install and check the app, but do not open it
-  --remove    take S2T out of the app menu; the project, the models and the
+  --remove    take S2T out of the app menu; the project, the model and the
               history are kept
 END
 }

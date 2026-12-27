@@ -54,34 +54,23 @@ class Boards(unittest.TestCase):
             board.add(result(id, start=start))
         self.assertEqual([r.id for r in board.rows], [1, 2, 3])
 
-    def test_columns_line_up(self):
-        board = Board(["a", "b", "c"])
-        board.add(result(text="one two three four five six seven"))
-        board.add(result(label="b", text=PERSIAN))
-        board.add(result(label="c", text="", error="lost"))
-        lines = plain(board.lines(60, stacked=False))[1:-1]
-        self.assertGreater(len(lines), 1)
-        size = board.column_width(60)
-        for line in lines:
-            self.assertEqual(width_of(line), size * 3 + 6)
-            self.assertEqual(line.count("│"), 2)
-        self.assertIn("failed: lost", lines[0])
-
-    def test_stacked_names_each_engine_once(self):
-        board = Board(["a", "b"])
+    def test_lines_fit_and_persian_is_at_the_right(self):
+        board = Board(["a"])
         board.add(result(text="word " * 30))
-        board.add(result(label="b", text=PERSIAN))
-        lines = plain(board.lines(50, stacked=True))
-        self.assertEqual(sum(x.startswith("a ") for x in lines), 1)
-        self.assertTrue(lines[-2].endswith("ببینم"))
-        self.assertTrue(all(width_of(x) <= 50 for x in lines))
+        board.add(result(2, text=PERSIAN, start=2))
+        board.add(result(3, text="", error="lost", start=4))
+        lines = plain(board.lines(20))
+        self.assertTrue(all(width_of(x) <= 20 for x in lines))
+        self.assertIn("  word word word    ", lines)
+        self.assertTrue(any(x.endswith("ببینم") for x in lines))
+        self.assertIn("  failed: lost      ", lines)
 
     def test_redraws_after_a_change(self):
         board = Board(["a"])
         board.add(result(text="old", final=False))
-        board.lines(40, True)
+        board.lines(40)
         board.add(result(text="new"))
-        self.assertIn("new", plain(board.lines(40, True))[1])
+        self.assertIn("new", plain(board.lines(40))[1])
 
     def test_latency_is_an_average_of_finals(self):
         board = Board(["a"])

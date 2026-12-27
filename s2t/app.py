@@ -1,4 +1,4 @@
-"""The desktop app: compare the engines, pick the best text, edit and export it."""
+"""The desktop app: transcribe, correct the text and export it."""
 
 from __future__ import annotations
 
@@ -18,9 +18,9 @@ from gi.repository import Adw, Gdk, Gio, GLib, GLibUnix, Gtk, Pango  # noqa: E40
 
 from .board import Document, Row, clock, is_rtl  # noqa: E402
 from .capture import CaptureError, file_stream, list_devices, live_stream  # noqa: E402
-from .engines import ENGINES, EngineError  # noqa: E402
-from .history import LANGUAGE_NAMES, History, Recorder, picks_text  # noqa: E402
-from .live import LiveSession, memory_warning  # noqa: E402
+from .engine import Engine, EngineError  # noqa: E402
+from .history import LANGUAGE_NAMES, History, Recorder  # noqa: E402
+from .live import LiveSession  # noqa: E402
 from .meter import METER_FLOOR_DB  # noqa: E402
 
 SOURCES = (("Microphone and system", ("mic", "system")), ("Microphone", ("mic",)),
@@ -71,7 +71,7 @@ class UtteranceView(Gtk.Box):
         self._edited = Gtk.Label(label="edited", css_classes=["dim-label"], visible=False)
         self.edit_button = Gtk.Button(
             icon_name="document-edit-symbolic", css_classes=["flat"], hexpand=True,
-            halign=Gtk.Align.END, tooltip_text="Edit the chosen text")
+            halign=Gtk.Align.END, tooltip_text="Edit the text")
         self.edit_button.connect("clicked", lambda _: self.open_editor())
         for widget in (self._time,
                        Gtk.Label(label=row.speaker, css_classes=[f"speaker-{row.speaker}"]),
@@ -85,7 +85,8 @@ class UtteranceView(Gtk.Box):
             label = Gtk.Label(wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR,
                               valign=Gtk.Align.START, width_chars=12)
             cell = Gtk.Button(child=label, css_classes=["flat", "cell"],
-                              tooltip_text=f"Use {name}; double-click to edit")
+                              tooltip_text="Double-click to edit" if len(document.labels) == 1
+                              else f"Use {name}; double-click to edit")
             cell.connect("clicked", self._on_pick, name)
             clicks = Gtk.GestureClick(propagation_phase=Gtk.PropagationPhase.CAPTURE)
             clicks.connect("pressed", self._on_press, name)
@@ -126,7 +127,8 @@ class UtteranceView(Gtk.Box):
             label = cell.get_child()
             set_text(label, text)
             label.set_css_classes({"draft": ["draft"], "error": ["error"]}.get(style, []))
-            (cell.add_css_class if name == chosen else cell.remove_css_class)("chosen")
+            marked = name == chosen and len(self.cells) > 1
+            (cell.add_css_class if marked else cell.remove_css_class)("chosen")
 
     def _on_pick(self, _button, name: str) -> None:
         if name == self._document.chosen(self._row):
@@ -208,7 +210,7 @@ class Window(Adw.ApplicationWindow):
         self.source = dropdown((name for name, _ in SOURCES), "What to transcribe")
         self.language = dropdown((name for name, _ in LANGUAGES), "Spoken language")
         self.settings = Gtk.MenuButton(icon_name="emblem-system-symbolic",
-                                       tooltip_text="Devices and engines",
+                                       tooltip_text="Devices and history",
                                        popover=self._build_settings())
         header = Adw.HeaderBar()
         for widget in (self.main_button, self.source, self.language):
@@ -282,17 +284,9 @@ class Window(Adw.ApplicationWindow):
             choice = dropdown(["Default"], title)
             self._devices[kind] = (choice, [None])
             box.append(choice)
-        box.append(Gtk.Label(label="Engines", xalign=0, css_classes=["heading"]))
-        self.engines: dict[str, Gtk.CheckButton] = {}
-        self._problems: dict[str, Gtk.Label] = {}
-        for name in ENGINES:
-            check = Gtk.CheckButton(label=name, active=True)
-            problem = Gtk.Label(xalign=0, wrap=True, max_width_chars=40, margin_start=28,
-                                css_classes=["dim-label", "caption"])
-            self.engines[name] = check
-            self._problems[name] = problem
-            box.append(check)
-            box.append(problem)
+        self._problem = Gtk.Label(xalign=0, wrap=True, max_width_chars=40, visible=False,
+                                  css_classes=["error"])
+        box.append(self._problem)
         if self.history is not None:
             keep = Gtk.CheckButton(label="Save transcripts in the history", margin_top=8,
                                    active=self.history.enabled,
@@ -316,10 +310,9 @@ class Window(Adw.ApplicationWindow):
             names[:] = [None, *(d.name for d in found)]
             choice.set_model(Gtk.StringList.new(["Default", *(d.description for d in found)]))
             choice.set_selected(names.index(before) if before in names else 0)
-        for name, label in self._problems.items():
-            problem = ENGINES[name]().problem()
-            label.set_text(problem or "")
-            label.set_visible(bool(problem))
+        problem = Engine().problem()
+        self._problem.set_text(f"Speech engine: {problem}" if problem else "")
+        self._problem.set_visible(bool(problem))
 
     # Messages
 
@@ -357,12 +350,12 @@ class Window(Adw.ApplicationWindow):
         self._spinner.set_visible(state in ("loading", "finishing"))
         self._level_box.set_visible(state == "listening")
         if state == "loading":
-            self._status.set_text("Loading the engines")
+            self._status.set_text("Loading")
         elif state == "finishing":
             self._status.set_text("Finishing")
         elif state == "idle":
             self._status.set_text("")
-        self._empty.set_title({"idle": "Ready", "loading": "Loading the engines"}.get(
+        self._empty.set_title({"idle": "Ready", "loading": "Loading the speech engine"}.get(
             state, "Listening"))
         self._empty.set_description(
             "Choose what to transcribe, then press Start." if state == "idle"
@@ -415,10 +408,6 @@ class Window(Adw.ApplicationWindow):
         Gtk.FileDialog(title="Choose audio or video").open(self, None, opened)
 
     def start(self, make_streams, source: str) -> None:
-        engines = [ENGINES[n]() for n, check in self.engines.items() if check.get_active()]
-        if not engines:
-            self._alert("No engine chosen", "Choose at least one engine in the settings.")
-            return
         language = LANGUAGES[self.language.get_selected()][1]
         self._about = (source, language or "auto")
         self._set_document(None)
@@ -426,9 +415,7 @@ class Window(Adw.ApplicationWindow):
 
         def load():  # takes a while, so not in the window's own thread
             try:
-                if warning := memory_warning(engines, language):
-                    GLib.idle_add(self._toast, f"Warning: {warning}")
-                session = LiveSession(engines, language, make_streams())
+                session = LiveSession(Engine(), language, make_streams())
                 session.__enter__()
             except (CaptureError, EngineError) as exc:
                 GLib.idle_add(self._on_load_failed, str(exc))
@@ -451,8 +438,6 @@ class Window(Adw.ApplicationWindow):
         if self._closing:
             self._quit()
             return
-        for name, why in session.failed.items():
-            self._toast(f"{name} is not running: {why}")
         document = Document(session.labels)
         self._set_document(document, tuple(session.levels))
         history = self.history if self.history and self.history.enabled else None
@@ -473,7 +458,10 @@ class Window(Adw.ApplicationWindow):
         self._pages.set_visible_child_name("empty")
         if document is None:
             return
-        for name in document.labels:
+        # Only transcripts from when there were several engines have versions to compare.
+        several = len(document.labels) > 1
+        self._headings.set_visible(several)
+        for name in document.labels if several else ():
             title = Gtk.Label(label=name, css_classes=["heading"], hexpand=True, xalign=0,
                               ellipsize=Pango.EllipsizeMode.END)
             use = Gtk.Button(label="Use for all", css_classes=["flat"],
@@ -636,19 +624,11 @@ class Window(Adw.ApplicationWindow):
     def show_history(self) -> None:
         self._finish_edits()
         try:
-            sessions, picks = self.history.sessions(), self.history.picks()
+            sessions = self.history.sessions()
         except sqlite3.Error as exc:
             self._alert("Cannot read the history", str(exc))
             return
         page = Adw.PreferencesPage()
-        if picks:
-            group = Adw.PreferencesGroup(
-                title="Your picks",
-                description="Of the sentences where you clicked or edited a version")
-            for line in picks_text(picks):
-                language, shares = line.split(": ", 1)
-                group.add(Adw.ActionRow(title=language, subtitle=shares))
-            page.add(group)
         group = Adw.PreferencesGroup(title="Transcripts")
         page.add(group)
         dialog = Adw.Dialog(title="History", content_width=620, content_height=560)
@@ -724,7 +704,7 @@ class Window(Adw.ApplicationWindow):
         self._finish_edits()
         if self.state != "idle" or self._is_at_risk():
             if self.state == "loading":
-                text = "The engines are still loading."
+                text = "The speech engine is still loading."
             elif self._is_at_risk():
                 text = "The current transcript is not exported and will be lost."
             else:
@@ -734,7 +714,7 @@ class Window(Adw.ApplicationWindow):
         return False
 
     def shut_down(self) -> None:
-        """Close the window, but keep running until the engines are stopped."""
+        """Close the window, but keep running until the engine is stopped."""
         if self._closing:
             return
         self._closing = True

@@ -1,4 +1,4 @@
-"""Drives the real desktop app on an invisible display, with stand-in engines."""
+"""Drives the real desktop app on an invisible display, with a stand-in engine."""
 
 import os
 import shutil
@@ -19,8 +19,11 @@ try:
 except (ImportError, ValueError):
     gi = None
 
+from s2t.board import Document
 from s2t.capture import CaptureError, Stream
-from s2t.engines import Engine, Segment, Transcript
+from s2t.engine import Engine, Segment, Transcript
+from s2t.history import Recorder
+from s2t.live import Result
 
 SHOTS = os.environ.get("S2T_SCREENSHOTS")  # a folder, to look at the result
 ENGLISH = "This is a longer test sentence that keeps growing while the person is talking."
@@ -39,40 +42,26 @@ class Loudness:
 
 
 class FakeEngine(Engine):
+    name = "fake"
     draft_seconds = 0.3
     text = ENGLISH
     broken = False
     running = 0
 
-    def problem(self, language=None):
+    def problem(self):
         return "not installed" if self.broken else None
 
-    def load(self, language):
+    def load(self):
         FakeEngine.running += 1
         self.loaded = True
 
-    def live(self, key, pcm, language, final):
-        text = self.text if final else self.text[: len(pcm) // 1500]
-        return [Transcript(self.name, "en", [Segment(0, 1, text)])]
+    def transcribe(self, pcm, language):
+        return Transcript("en", [Segment(0, 1, self.text)])
 
     def close(self):
         if getattr(self, "loaded", False):
             FakeEngine.running -= 1
             self.loaded = False
-
-
-class First(FakeEngine):
-    name = "first"
-
-
-class Second(FakeEngine):
-    name = "second"
-    text = PERSIAN
-
-
-class Broken(FakeEngine):
-    name = "broken"
-    broken = True
 
 
 @unittest.skipUnless(gi and shutil.which("Xvfb"), "needs GTK and Xvfb")
@@ -108,7 +97,7 @@ class Desktop(unittest.TestCase):
     def setUp(self):
         warnings.filterwarnings("ignore", category=DeprecationWarning, module="gi")
         for target, name, value in (
-            (self.module, "ENGINES", {e.name: e for e in (First, Second, Broken)}),
+            (self.module, "Engine", FakeEngine),
             (sys.modules["s2t.live"], "silero", Loudness),
             (sys.modules["s2t.live"], "detector_problem", lambda: None),
             (self.app, "quit", mock.Mock()),
@@ -159,7 +148,7 @@ class Desktop(unittest.TestCase):
         text = buffer.get_text(*buffer.get_bounds(), False)
         return text.replace("\u2068", "").replace("\u2069", "")
 
-    def test_compare_pick_edit_and_save(self):
+    def test_edit_and_save(self):
         self.shot("1-ready")
         self.finished_session(SPEECH, SPEECH)
         window = self.window
@@ -169,13 +158,10 @@ class Desktop(unittest.TestCase):
         self.assertIn(f"Them: {ENGLISH}", self.text())
         self.shot("2-finished")
 
-        view = window.views[window.document.rows[0].id]
-        view.cells["second"].emit("clicked")
-        self.assertEqual(self.text().count(PERSIAN), 1)
-        self.assertTrue(view.cells["second"].has_css_class("chosen"))
-        self.assertFalse(view.cells["first"].has_css_class("chosen"))
-
+        # There is nothing to choose from, so nothing about choosing is shown.
+        self.assertFalse(window._headings.get_visible())
         view = window.views[window.document.rows[1].id]
+        self.assertFalse(view.cells["fake"].has_css_class("chosen"))
         view.edit_button.emit("clicked")
         view.editor.get_buffer().set_text("Corrected by hand")
         self.assertIs(self.window.get_focus(), view.editor)
@@ -183,10 +169,7 @@ class Desktop(unittest.TestCase):
         view.close_editor(keep=True)
         self.assertIn("Corrected by hand", self.text())
 
-        window._columns["second"][1].emit("clicked")
-        self.assertEqual(self.text().count(PERSIAN), 3)
-        self.assertIn("Corrected by hand", self.text())
-        self.shot("4-use-for-all")
+        self.assertEqual(self.text().count(ENGLISH), 3)
 
         with tempfile.TemporaryDirectory() as folder:
             self.assertTrue(window.document.unsaved)
@@ -214,7 +197,6 @@ class Desktop(unittest.TestCase):
         self.finished_session(SPEECH, SPEECH)
         window = self.window
         view = window.views[window.document.rows[0].id]
-        view.cells["second"].emit("clicked")
         view.edit_button.emit("clicked")
         view.editor.get_buffer().set_text("A <b>corrected</b> & saved sentence")
         view.close_editor(keep=True)
@@ -231,8 +213,11 @@ class Desktop(unittest.TestCase):
         self.assertEqual(len(window.views), 4)
 
         # Changes to an old transcript are saved too.
-        window._columns["second"][1].emit("clicked")
-        self.assertEqual(window.history.load(first).default, "second")
+        view = window.views[window.document.rows[1].id]
+        view.edit_button.emit("clicked")
+        view.editor.get_buffer().set_text("Changed later")
+        view.close_editor(keep=True)
+        self.assertIn("Changed later", window.history.load(first).to_txt())
 
         window._confirm = lambda title, text, action, then: then()
         window.show_history()
@@ -240,6 +225,26 @@ class Desktop(unittest.TestCase):
         self.assertIsNone(window.history.load(first))
         self.assertTrue(window._is_at_risk())
         self.settle()
+
+    def test_old_transcripts_of_several_engines_can_be_compared(self):
+        window = self.window
+        document = Document(["first", "second"])
+        for id in (1, 2):
+            for label, text in (("first", ENGLISH), ("second", PERSIAN)):
+                document.add(Result(id, "Me", id, id + 1, label, text, "en", True, 0.1))
+        recorder = Recorder(window.history, document, "mic", "auto")
+        recorder.save(document.rows)
+        window.open_session(recorder.id)
+        self.assertTrue(window._headings.get_visible())
+        view = window.views[1]
+        view.cells["second"].emit("clicked")
+        self.assertEqual(self.text().count(PERSIAN), 1)
+        self.assertTrue(view.cells["second"].has_css_class("chosen"))
+        self.assertFalse(view.cells["first"].has_css_class("chosen"))
+        self.shot("4-old-transcript")
+        window._columns["second"][1].emit("clicked")
+        self.assertEqual(self.text().count(PERSIAN), 2)
+        self.assertEqual(window.history.load(recorder.id).default, "second")
 
     def test_start_over_asks_first_without_history(self):
         self.window.keep_history.set_active(False)
@@ -261,25 +266,27 @@ class Desktop(unittest.TestCase):
         self.assertIn("no mic", self.window._alert.call_args[0][1])
         self.assertEqual(self.window.state, "idle")
 
-        for name in ("first", "second"):
-            self.window.engines[name].set_active(False)
         self.window._alert.reset_mock()
-        self.begin(SPEECH)
-        self.wait(lambda: self.window._alert.called)
+        with mock.patch.object(FakeEngine, "broken", True):
+            self.begin(SPEECH)
+            self.wait(lambda: self.window._alert.called)
         self.assertIn("not installed", self.window._alert.call_args[0][1])
 
     def test_settings_show_what_is_missing(self):
         self.window._refresh_settings()
-        self.assertEqual(self.window._problems["broken"].get_text(), "not installed")
-        self.assertFalse(self.window._problems["first"].get_visible())
+        self.assertFalse(self.window._problem.get_visible())
+        with mock.patch.object(FakeEngine, "broken", True):
+            self.window._refresh_settings()
+        self.assertIn("not installed", self.window._problem.get_text())
+        self.assertTrue(self.window._problem.get_visible())
         self.window.settings.popup()
         self.shot("6-settings")
         self.window.settings.popdown()
 
-    def test_closing_while_listening_stops_the_engines(self):
+    def test_closing_while_listening_stops_the_engine(self):
         self.begin(ENDLESS)
         self.wait(lambda: self.window.state == "listening")
-        self.assertEqual(FakeEngine.running, 2)
+        self.assertEqual(FakeEngine.running, 1)
         self.window._confirm = mock.Mock()
         self.window.close()
         self.settle()
@@ -288,7 +295,7 @@ class Desktop(unittest.TestCase):
         self.wait(lambda: self.app.quit.called)
         self.assertEqual(FakeEngine.running, 0)
 
-    def test_closing_while_loading_stops_the_engines(self):
+    def test_closing_while_loading_stops_the_engine(self):
         self.begin(ENDLESS)
         self.assertEqual(self.window.state, "loading")
         self.window.shut_down()

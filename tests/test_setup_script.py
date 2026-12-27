@@ -1,11 +1,10 @@
 """Runs scripts/setup.sh with tiny fake models from a local server.
 
-The commands that would install or build something are replaced by stand-ins
+The commands that would install something are replaced by stand-ins
 that only write down how they were called.
 """
 
 import hashlib
-import io
 import os
 import re
 import shutil
@@ -13,21 +12,14 @@ import subprocess
 import tempfile
 import threading
 import unittest
-import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from s2t.models import MODEL as MODEL_PARTS
+
 SCRIPT = Path(__file__).parent.parent / "scripts/setup.sh"
 MODEL = os.urandom(50_000)
-CONFIG = b"{}\r\n"
-
-
-def fake_zip():
-    data = io.BytesIO()
-    with zipfile.ZipFile(data, "w") as out:
-        out.writestr("voice/am/final.mdl", "x" * 1000)
-    return data.getvalue()
-
+VOICE = b"{}\r\n"
 
 RECORD = 'echo "$(basename "$0") $*" >> "$CALLS"\n'
 COMMANDS = {
@@ -35,13 +27,6 @@ COMMANDS = {
     "dpkg-query": '[[ " $MISSING " == *" ${@: -1} "* ]] || echo "install ok installed"',
     "python3": 'if [[ $2 == venv ]]; then mkdir -p "$3/bin"; '
                'for x in python s2t; do cp "$0" "$3/bin/$x"; done; fi',
-    "cmake": 'if [[ $1 == --build ]]; then mkdir -p "$2/bin"; '
-             'cp "$0" "$2/bin/whisper-server"; fi',
-    "git": """case "$1 $3" in
-        hash-object*) exec /usr/bin/git "$@" ;;
-        clone*) mkdir -p "${@: -1}" ;;
-        *rev-parse) echo "$COMMIT" ;;
-    esac""",
 }
 
 
@@ -68,20 +53,16 @@ class Setup(unittest.TestCase):
         self.models = Path(folder.name) / "my models"
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.server.requests = []
-        archive = fake_zip()
-        self.server.files = {"/model": MODEL, "/config": CONFIG, "/voice.zip": archive}
+        self.server.files = {"/model": MODEL, "/voice": VOICE}
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
 
         url = f"http://127.0.0.1:{self.server.server_port}"
-        blob = hashlib.sha1(b"blob %d\0" % len(CONFIG) + CONFIG).hexdigest()
-        table = "\n".join((
-            f"faster-whisper|fw/config.json|{len(CONFIG)}|git:{blob}|{url}/config",
-            f"faster-whisper|fw/model.bin|{len(MODEL)}|"
-            f"sha256:{hashlib.sha256(MODEL).hexdigest()}|{url}/model",
-            f"vosk-en|voice.zip|{len(archive)}|md5:{hashlib.md5(archive).hexdigest()}|"
-            f"{url}/voice.zip"))
+        table = "\n".join(
+            f"{path}|{len(data)}|{hashlib.sha256(data).hexdigest()}|{url}{name}"
+            for path, data, name in (("asr/voice.gz", VOICE, "/voice"),
+                                     ("asr/model.gz", MODEL, "/model")))
         text, count = re.subn(r'FILES="\n.*?\n"', f'FILES="\n{table}\n"',
                               SCRIPT.read_text(), flags=re.S)
         self.assertEqual(count, 1)
@@ -91,7 +72,6 @@ class Setup(unittest.TestCase):
         self.root = root
         self.script = root / "scripts/setup.sh"
         self.script.write_text(text)
-        self.commit = re.search(r"WHISPER_CPP_COMMIT=(\w{40})\n", text)[1]
         self.log = Path(folder.name) / "log"
         self.log.touch()
         self.bin = Path(folder.name) / "bin"
@@ -103,68 +83,59 @@ class Setup(unittest.TestCase):
     def run_script(self, *args, **extra):
         env = {**os.environ, "S2T_MODELS": str(self.models), "no_proxy": "127.0.0.1",
                "PATH": f"{self.bin}:{os.environ['PATH']}", "CALLS": str(self.log),
-               "XDG_DATA_HOME": str(self.root.parent / "share"), "MISSING": "", "COMMIT": self.commit, **extra}
+               "XDG_DATA_HOME": str(self.root.parent / "share"), "MISSING": "",
+               **extra}
         return subprocess.run(["bash", str(self.script), *args], env=env, text=True,
                               stdin=subprocess.DEVNULL, capture_output=True, timeout=50)
 
     def test_downloads_everything_once(self):
         result = self.run_script("--yes")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual((self.models / "fw/model.bin").read_bytes(), MODEL)
-        self.assertTrue((self.models / "voice/am/final.mdl").is_file())
-        self.assertEqual(sorted(p.name for p in self.models.iterdir()), ["fw", "voice"])
+        self.assertEqual((self.models / "asr/model.gz").read_bytes(), MODEL)
+        self.assertEqual({p.name for p in (self.models / "asr").iterdir()},
+                         {"model.gz", "voice.gz"})
         self.server.requests.clear()
         self.assertIn("nothing to download", self.run_script("--yes").stdout)
         self.assertEqual(self.server.requests, [])
 
     def test_continues_an_interrupted_download(self):
-        (self.models / "fw").mkdir(parents=True)
-        (self.models / "fw/model.bin.part").write_bytes(MODEL[:20_000])
-        self.assertEqual(self.run_script("--yes", "faster-whisper").returncode, 0)
+        (self.models / "asr").mkdir(parents=True)
+        (self.models / "asr/model.gz.part").write_bytes(MODEL[:20_000])
+        self.assertEqual(self.run_script("--yes").returncode, 0)
         self.assertIn(("/model", 20_000), self.server.requests)
-        self.assertEqual((self.models / "fw/model.bin").read_bytes(), MODEL)
-        self.assertFalse((self.models / "voice").exists())
+        self.assertEqual((self.models / "asr/model.gz").read_bytes(), MODEL)
 
     def test_damaged_file_is_removed(self):
         self.server.files["/model"] = b"x" * len(MODEL)
-        result = self.run_script("--yes", "faster-whisper")
+        result = self.run_script("--yes")
         self.assertEqual(result.returncode, 1)
         self.assertIn("damaged", result.stderr)
-        self.assertEqual([p.name for p in (self.models / "fw").iterdir()], ["config.json"])
+        self.assertEqual([p.name for p in (self.models / "asr").iterdir()], ["voice.gz"])
 
     def test_does_nothing_unasked(self):
-        self.assertEqual(self.run_script(MISSING="glslc").returncode, 1)
+        self.assertEqual(self.run_script(MISSING="ffmpeg").returncode, 1)
         self.assertEqual(self.run_script("nonsense").returncode, 1)
         self.assertEqual(self.server.requests, [])
-        self.assertNotRegex(self.log.read_text(), "sudo|-m venv|clone|cmake -S")
+        self.assertNotRegex(self.log.read_text(), "sudo|-m venv")
 
     def test_programs_without_models(self):
-        result = self.run_script("--yes", "--no-models", MISSING="glslc cmake")
+        result = self.run_script("--yes", "--no-models", MISSING="ffmpeg curl")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.server.requests, [])
         log = self.log.read_text()
-        self.assertIn("apt-get -o APT::Status-Fd=1 install -y cmake glslc\n", log)
-        self.assertIn(f"--editable {self.root}[live,faster-whisper,vosk]\n", log)
-        self.assertIn("-DGGML_VULKAN=ON", log)
-        self.assertTrue((self.root / "vendor/whisper.cpp/build/bin/whisper-server").is_file())
+        self.assertIn("apt-get -o APT::Status-Fd=1 install -y curl ffmpeg\n", log)
+        self.assertIn(f"--editable {self.root}\n", log)
         self.log.write_text("")
         self.assertEqual(self.run_script("--yes", "--no-models").returncode, 0)
-        self.assertNotRegex(self.log.read_text(), "sudo|-m venv|clone|cmake -S")
+        self.assertNotRegex(self.log.read_text(), "sudo|-m venv")
 
     def test_leaves_the_app_menu_alone(self):
         self.assertEqual(self.run_script("--yes", "--no-models").returncode, 0)
         self.assertFalse((self.root.parent / "share").exists())
 
-    def test_only_what_a_part_needs(self):
-        self.assertEqual(self.run_script("--yes", "vosk-en", MISSING="glslc").returncode, 0)
-        log = self.log.read_text()
-        self.assertIn("[live,vosk]\n", log)
-        self.assertNotRegex(log, "sudo|clone|cmake")
-
-    def test_unexpected_source_is_refused(self):
-        result = self.run_script("--yes", "--no-models", "whisper.cpp", COMMIT="0" * 40)
-        self.assertEqual(result.returncode, 1)
-        self.assertNotIn("cmake -S", self.log.read_text())
+    def test_the_real_list_matches_what_the_app_looks_for(self):
+        listed = re.findall(r"^(\S+?)\|\d+\|[0-9a-f]{64}\|", SCRIPT.read_text(), re.M)
+        self.assertEqual(listed, [f"{MODEL_PARTS.folder}/{f}" for f in MODEL_PARTS.files])
 
 
 if __name__ == "__main__":

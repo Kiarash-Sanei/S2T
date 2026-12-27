@@ -1,45 +1,29 @@
 #!/usr/bin/env bash
-# Set up everything S2T needs: system packages, Python packages, the whisper.cpp
-# build and the speech models. This is the only part of the project that downloads.
-# Safe to run again: finished parts are skipped, interrupted downloads continue,
-# and every model file is checksummed. Details of every step go to setup.log.
+# Set up everything S2T needs: system packages, Python packages and the speech model.
+# This is the only part of the project that downloads. Safe to run again: finished
+# parts are skipped, interrupted downloads continue, and every model file is
+# checksummed. Details of every step go to setup.log.
 set -euo pipefail
 
 usage() {
     cat <<'EOF'
-Usage: scripts/setup.sh [--yes] [--no-models] [PART...]
+Usage: scripts/setup.sh [--yes] [--no-models]
 
-Parts (all of them if none is named), each with what it needs to run:
-  faster-whisper   Whisper large-v3 on the GPU           3.8 GB
-  whisper.cpp      Whisper large-v3-turbo on the GPU     0.6 GB
-  vosk-en          Vosk English on the CPU               1.9 GB
-  vosk-fa          Vosk Persian on the CPU               1.7 GB
+Sets up TinyASR, the speech engine for English and Persian. It runs on the CPU.
+The model is 32 MB, and the Python packages are about 35 MB.
 
-  --no-models      set up the programs only, without the speech models
+  --no-models      set up the programs only, without the speech model
   --yes            do not ask before starting
-  S2T_MODELS=DIR   save the models somewhere other than models/
+  S2T_MODELS=DIR   save the model somewhere other than models/
 EOF
 }
 
-WHISPER_CPP_TAG=v1.9.6
-WHISPER_CPP_COMMIT=96ec4d9823e9d0211944172da35f9f29134af990
+REPO=https://huggingface.co/TelegramMessenger/TinyASR/resolve/7a22af6ecb5b28aab96afb92be6b528b079a4d7d
 
-HF=https://huggingface.co
-FW=$HF/Systran/faster-whisper-large-v3/resolve/edaa852ec7e145841d8ffdb056a99866b5f0a478
-CPP=$HF/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1
-VOSK=https://alphacephei.com/vosk/models
-
-# model | path in models/ | bytes | checksum | URL
-# A path ending in .zip is unpacked and then deleted.
+# path in models/ | bytes | sha256 | URL
 FILES="
-faster-whisper|faster-whisper-large-v3/config.json|2394|git:75336feae814999bae6ccccdecf177639ffc6f9d|$FW/config.json
-faster-whisper|faster-whisper-large-v3/preprocessor_config.json|340|git:931c77a740890c46365c7ae0c9d350ba3cca908f|$FW/preprocessor_config.json
-faster-whisper|faster-whisper-large-v3/tokenizer.json|2480617|git:3a5e2ba63acdcac9a19ba56cf9bd27f185bfff61|$FW/tokenizer.json
-faster-whisper|faster-whisper-large-v3/vocabulary.json|1068114|git:0adcd01e7c237205d593b707e66dd5d7bc785d2d|$FW/vocabulary.json
-faster-whisper|faster-whisper-large-v3/model.bin|3087284237|sha256:69f74147e3334731bc3a76048724833325d2ec74642fb52620eda87352e3d4f1|$FW/model.bin
-whisper.cpp|whisper.cpp/ggml-large-v3-turbo-q5_0.bin|574041195|sha256:394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2|$CPP/ggml-large-v3-turbo-q5_0.bin
-vosk-en|vosk-model-en-us-0.22.zip|1913365522|md5:228741ed058893e403dce60bdd659f42|$VOSK/vosk-model-en-us-0.22.zip
-vosk-fa|vosk-model-fa-0.42.zip|1667089770|md5:c47c8e497e35e5e3a27cb71c4f0af275|$VOSK/vosk-model-fa-0.42.zip
+tinyasr/en-fa.tzf.gz|30111631|026ec5da9f9eede7619f2c18e1fe2766a389dd6368f998572d2edc7cb9e36411|$REPO/models/en-fa.tzf.gz
+tinyasr/silero_vad.onnx.gz|1936861|4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13|$REPO/models/silero_vad.onnx.gz
 "
 
 size_of() { if [[ -f $1 ]]; then stat -c %s "$1"; else echo 0; fi; }
@@ -52,7 +36,6 @@ size_of() { if [[ -f $1 ]]; then stat -c %s "$1"; else echo 0; fi; }
 
 LOG=/dev/null
 job=          # process that is running now
-temp=         # folder to remove if the script stops
 fancy=false   # whether bars can be drawn
 drawing=false # whether the cursor is on an unfinished line
 full='#' empty='-'
@@ -90,7 +73,6 @@ cleanup() {
         fi
         wait "$job" 2>/dev/null || true
     fi
-    if [[ -n $temp ]]; then rm -rf "$temp"; fi
 }
 
 bar() { # percent, or -1 for a moving block when the end is not known
@@ -172,12 +154,6 @@ said() { tail -c "+$mark" "$LOG" | tr '\r' '\n'; } # the log of this section
 
 watch_time() { show -1 "$((SECONDS - began))s"; }
 
-watch_percent() { # the last "45%" that was printed, as by git and cmake
-    local found
-    found=$(said | grep -aoE "$pattern *[0-9]+%" | tail -n 1 | grep -oE '[0-9]+%' || true)
-    if [[ -n $found ]]; then show "${found%\%}" "$((SECONDS - began))s"; else watch_time; fi
-}
-
 amount() { # done, total, done at the start -> "120/554 MB, 11 MB/s, 1m left"
     local seconds=$((SECONDS - began)) speed left
     printf '%d/%d MB' $(($1 / 1000000)) $((($2 + 999999) / 1000000))
@@ -253,7 +229,7 @@ setup_python() {
     fi
     begin_section "Download packages" 70
     run watch_pip "$ROOT/.venv/bin/python" -m pip install --no-input --progress-bar raw \
-        --disable-pip-version-check --editable "$ROOT[$extras]" ||
+        --disable-pip-version-check --only-binary tinyasr --editable "$ROOT" ||
         fail "could not install the Python packages. Run the script again to retry."
     if [[ $section == Download* ]]; then # it was too quick to notice
         end_section
@@ -262,43 +238,7 @@ setup_python() {
     end_section
 }
 
-# Step: whisper.cpp
-
-setup_whisper_cpp() {
-    local source=$ROOT/vendor/whisper.cpp
-    begin_step "whisper.cpp" 100
-    if [[ -x $source/build/bin/whisper-server ]]; then
-        begin_section "whisper-server" 100
-        end_section "already there"
-        return
-    fi
-    begin_section "Download source" 15
-    if [[ -d $source ]]; then
-        end_section "already there"
-    else
-        rm -rf "$source.part"
-        pattern='Receiving objects:'
-        run watch_percent git clone --progress --depth 1 --branch "$WHISPER_CPP_TAG" \
-            https://github.com/ggml-org/whisper.cpp "$source.part" ||
-            fail "could not download the whisper.cpp source"
-        [[ $(git -C "$source.part" rev-parse HEAD) == "$WHISPER_CPP_COMMIT" ]] ||
-            die "the whisper.cpp source is not the expected version"
-        mv "$source.part" "$source"
-        end_section
-    fi
-    begin_section "Prepare the build" 5
-    # Vulkan runs on NVIDIA cards too and does not need the 2.5 GB CUDA toolkit.
-    run watch_time cmake -S "$source" -B "$source/build" -G "Unix Makefiles" \
-        -DGGML_VULKAN=ON -DCMAKE_BUILD_TYPE=Release || fail "could not prepare the build"
-    end_section
-    begin_section "Build for the GPU" 80
-    pattern='^\['
-    run watch_percent cmake --build "$source/build" --target whisper-server \
-        --parallel "$(( ($(nproc) + 1) / 2 ))" || fail "could not build whisper.cpp"
-    end_section
-}
-
-# Step: models. Each file has one bar: downloading, then checking and unpacking.
+# Step: model. Each file has one bar: downloading, then checking.
 
 watch_download() {
     local have
@@ -318,22 +258,11 @@ watch_check() { # how far the program has read the file
     show "$share_download" "checking"
 }
 
-watch_unpack() {
-    local have
-    have=$(du -sb "$temp" | cut -f 1)
-    show $((share_check + have * (100 - share_check) / unpacked)) "unpacking"
-}
-
-checksum_ok() { # file, kind:hash
+checksum_ok() { # file, sha256
     local actual
-    case ${2%%:*} in
-        sha256) run watch_check sha256sum "$1" ;;
-        md5) run watch_check md5sum "$1" ;;
-        git) run watch_check git hash-object --no-filters "$1" ;;
-        *) die "unknown checksum type in $2" ;;
-    esac
+    run watch_check sha256sum "$1"
     actual=$(tail -n 1 "$LOG")
-    [[ ${actual%% *} == "${2#*:}" ]]
+    [[ ${actual%% *} == "$2" ]]
 }
 
 fetch() { # path, checksum, url; the size is in $bytes
@@ -355,109 +284,73 @@ fetch() { # path, checksum, url; the size is in $bytes
     mv "$part" "$target"
 }
 
-unpack() { # zip path; the zip holds one folder with the zip's name
-    local zip=$DIR/$1 name=${1%.zip}
-    unpacked=$(unzip -l "$zip" | tail -n 1 | awk '{ print $1 + 1 }')
-    temp=$(mktemp -d "$DIR/.unpack-XXXXXX")
-    if ! run watch_unpack unzip -q "$zip" -d "$temp" || [[ ! -d $temp/$name ]]; then
-        fail "could not unpack $1"
-    fi
-    mv "$temp/$name" "$DIR/$name"
-    rm -rf "$temp" "$zip"
-    temp=
-}
-
 setup_models() {
     local item total=0 path checksum url
+    share_download=90 share_check=100 # how far the bar is after each part
     for item in "${todo[@]}"; do
         IFS='|' read -r _ bytes _ <<<"$item"
         total=$((total + bytes / 1000 + 1))
     done
-    begin_step "Models" "$total"
+    begin_step "Speech model" "$total"
     for item in "${todo[@]}"; do
         IFS='|' read -r path bytes checksum url <<<"$item"
-        # How far the bar is after downloading, and after checking.
-        share_download=90 share_check=100
-        if [[ $path == *.zip ]]; then share_download=75 share_check=82; fi
         begin_section "${path##*/}" $((bytes / 1000 + 1))
-        [[ -f $DIR/$path ]] || fetch "$path" "$checksum" "$url"
-        if [[ $path == *.zip ]]; then unpack "$path"; fi
+        fetch "$path" "$checksum" "$url"
         end_section
     done
 }
-
-wants() { [[ " ${wanted[*]} " == *" $1 "* ]]; }
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 DIR=${S2T_MODELS:-$ROOT/models}
 yes=false
 models=true
-wanted=()
 for arg in "$@"; do
     case $arg in
         -h | --help) usage; exit ;;
         -y | --yes) yes=true ;;
         --no-models) models=false ;;
-        faster-whisper | whisper.cpp | vosk-en | vosk-fa) wanted+=("$arg") ;;
         *) usage >&2; die "unknown argument: $arg" ;;
     esac
 done
-(( ${#wanted[@]} )) || wanted=(faster-whisper whisper.cpp vosk-en vosk-fa)
 (( EUID != 0 )) || die "run this without sudo; it asks for it only where needed"
 
 # System packages
-needed=(curl ffmpeg gir1.2-adw-1 gir1.2-gtk-4.0 git pipewire-bin python3-gi python3-venv unzip)
-if wants whisper.cpp; then needed+=(cmake g++ glslc libvulkan-dev make spirv-headers); fi
+needed=(curl ffmpeg gir1.2-adw-1 gir1.2-gtk-4.0 pipewire-bin python3-gi python3-venv)
 missing=()
 for package in "${needed[@]}"; do
     [[ $(dpkg-query -W -f '${Status}' "$package" 2>/dev/null) == *" installed" ]] ||
         missing+=("$package")
 done
 
-# Python packages
-extras=live
-if wants faster-whisper; then extras+=,faster-whisper; fi
-if wants vosk-en || wants vosk-fa; then extras+=,vosk; fi
-
-# Models
+# Speech model
 mkdir -p "$DIR"
 todo=()
 download=0
-space=0
-while IFS='|' read -r model path bytes checksum url; do
-    [[ -n $model ]] && $models && wants "$model" || continue
-    if [[ -e $DIR/${path%.zip} ]]; then
-        echo "Already there: ${path%.zip}"
+while IFS='|' read -r path bytes checksum url; do
+    [[ -n $path ]] && $models || continue
+    if [[ -e $DIR/$path ]]; then
+        echo "Already there: $path"
         continue
     fi
     todo+=("$path|$bytes|$checksum|$url")
-    if [[ -f $DIR/$path ]]; then left=0; else left=$((bytes - $(size_of "$DIR/$path.part"))); fi
+    left=$((bytes - $(size_of "$DIR/$path.part")))
     (( left >= 0 )) || left=$bytes
     download=$((download + left))
-    space=$((space + left))
-    # Unpacked Vosk models are larger than the zip; allow twice its size.
-    if [[ $path == *.zip ]]; then space=$((space + 2 * bytes)); fi
 done <<<"$FILES"
 
 free=$(df --output=avail -B1 "$DIR" | tail -n 1)
-echo "This will set up: ${wanted[*]}"
+python_bytes=36000000
+echo "This will set up TinyASR, the speech engine for English and Persian:"
 if (( ${#missing[@]} )); then echo "  System packages (asks for your password): ${missing[*]}"; fi
-if wants faster-whisper; then
-    size="about 700 MB" python_bytes=670000000
-else
-    size="under 50 MB" python_bytes=12000000
-fi
-echo "  Python packages in .venv: $size the first time"
-if wants whisper.cpp; then echo "  whisper.cpp: downloaded and built in vendor/"; fi
+echo "  Python packages in .venv: about $((python_bytes / 1000000)) MB the first time"
 if (( ${#todo[@]} )); then
-    echo "  Models: $((download / 1000000)) MB to download into $DIR"
-    echo "          up to $((space / 1000000)) MB of disk space needed, $((free / 1000000)) MB free"
+    echo "  Speech model: $((download / 1000000)) MB to download into $DIR"
 elif $models; then
-    echo "  Models: nothing to download"
+    echo "  Speech model: nothing to download"
 else
-    echo "  Models: skipped"
+    echo "  Speech model: skipped"
 fi
-(( free > space )) || die "not enough disk space for the models"
+(( free > download )) || die "not enough disk space for the speech model"
 if ! $yes; then
     [[ -t 0 ]] || die "add --yes to start without being asked"
     read -r -p "Continue? [y/N] " answer
@@ -479,13 +372,11 @@ if (( ${#missing[@]} )); then
     steps=$((steps + 1))
     sudo -v || die "the system packages cannot be installed without your password"
 fi
-if wants whisper.cpp; then steps=$((steps + 1)); fi
 if (( ${#todo[@]} )); then steps=$((steps + 1)); fi
 if $fancy; then printf '\e[?25l'; fi # hide the cursor
 
 if (( ${#missing[@]} )); then setup_system; fi
 setup_python
-if wants whisper.cpp; then setup_whisper_cpp; fi
 if (( ${#todo[@]} )); then setup_models; fi
 
 printf '\nFinished in %dm %02ds.\n\n' $((SECONDS / 60)) $((SECONDS % 60))

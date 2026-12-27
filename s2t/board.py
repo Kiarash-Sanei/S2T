@@ -1,4 +1,8 @@
-"""What every engine heard, and the transcript the user makes from it."""
+"""What was heard, and the transcript the user makes from it.
+
+Transcripts from before TinyASR was the only engine have several versions of each
+utterance, one for each engine; new ones have one.
+"""
 
 from __future__ import annotations
 
@@ -6,9 +10,9 @@ import bisect
 import unicodedata
 from dataclasses import dataclass, field
 
-from .engines import Segment
+from .engine import Segment
 from .live import Result
-from .session import to_srt
+from .subtitles import to_srt
 
 
 def clock(seconds: float) -> str:

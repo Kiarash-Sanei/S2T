@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=69"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,19 +7,15 @@ name = "s2t"
 version = "0.1.0"
 description = "Local offline speech-to-text for English and Persian"
 requires-python = ">=3.12"
-dependencies = []
-
-[project.optional-dependencies]
-faster-whisper = [
-    "faster-whisper>=1.2.1",
-    "ctranslate2>=4.6.3",  # older versions also need cuDNN
-    "nvidia-cublas-cu12",
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE", "NOTICE.md"]
+dependencies = [
+    "tinyasr==0.2.0",  # pinned: it is new, and its interface may still change
+    "pysilero-vad>=3.4",
 ]
-vosk = ["vosk>=0.3.45"]
-live = ["pysilero-vad>=3.4"]
 
 [project.scripts]
 s2t = "s2t.cli:main"
 
 [tool.setuptools]
-packages = ["s2t", "s2t.engines"]
+packages = ["s2t"]

@@ -177,16 +177,6 @@ class History:
         # The text would otherwise stay in the write-ahead file for a while.
         self._db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
 
-    def picks(self) -> dict[str, dict[str, int]]:
-        """How often each version was picked by hand: {language: {label: count}}."""
-        found: dict[str, dict[str, int]] = {}
-        for language, label, count in self._db.execute("""
-                SELECT v.language, v.label, count(*) FROM utterance u JOIN version v
-                ON v.session = u.session AND v.utterance = u.id AND v.label = u.pick
-                GROUP BY 1, 2 ORDER BY 1, 3 DESC, 2"""):
-            found.setdefault(language, {})[label] = count
-        return found
-
 
 class Recorder:
     """Saves one session as it grows. After a failure it stops and says so."""
@@ -218,14 +208,3 @@ class Recorder:
 
 
 LANGUAGE_NAMES = {"en": "English", "fa": "Persian", "auto": "Auto"}
-
-
-def picks_text(picks: dict[str, dict[str, int]]) -> list[str]:
-    """One line for each language, such as "Persian: vosk-fa 75% (3 of 4)"."""
-    lines = []
-    for language, counts in picks.items():
-        total = sum(counts.values())
-        shares = ", ".join(f"{label} {count / total:.0%} ({count} of {total})"
-                           for label, count in counts.items())
-        lines.append(f"{LANGUAGE_NAMES.get(language, language)}: {shares}")
-    return lines

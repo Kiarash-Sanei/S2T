@@ -1,4 +1,4 @@
-"""The live terminal screen: every engine's text for each utterance, compared."""
+"""The live terminal screen: the text of each utterance as it is spoken."""
 
 from __future__ import annotations
 
@@ -9,14 +9,12 @@ import queue
 import time
 import unicodedata
 
-from .board import Document, Row, clock, is_rtl
+from .board import Document, clock, is_rtl
 from .history import History, Recorder
 from .live import LiveSession
 from .meter import meter
 
-LABEL_WIDTH = 16  # of the engine names in the stacked layout
-MIN_COLUMN = 24  # narrower columns are shown stacked instead
-SEPARATOR = " │ "
+INDENT = "  "
 
 Line = list[tuple[str, str]]  # (text, style) pieces from left to right
 
@@ -64,56 +62,28 @@ def fit(text: str, width: int, rtl: bool = False) -> str:
 class ScreenBoard(Document):
     """A board that can draw itself as lines of text."""
 
-    def column_width(self, width: int) -> int:
-        count = len(self.labels)
-        return (width - len(SEPARATOR) * (count - 1)) // count
-
-    def lines(self, width: int, stacked: bool) -> list[Line]:
+    def lines(self, width: int) -> list[Line]:
         found = []
         for row in self.rows:
-            if row.drawn is None or row.drawn[:2] != (width, stacked):
-                draw = self._stacked if stacked else self._columns
+            if row.drawn is None or row.drawn[0] != width:
                 title = f"{clock(row.start)}-{clock(row.end)} {row.speaker}"
-                row.drawn = (width, stacked,
-                             [[(title, row.speaker)], *draw(row, width), []])
-            found += row.drawn[2]
-        return found
-
-    def _stacked(self, row: Row, width: int) -> list[Line]:
-        found: list[Line] = []
-        space = max(1, width - LABEL_WIDTH)
-        for label in self.labels:
-            text, style = row.cell(label)
-            rtl = is_rtl(text)
-            for i, part in enumerate(wrap(text, space)):
-                found.append([(fit("" if i else label, LABEL_WIDTH), "label"),
-                              (fit(part, space, rtl), style)])
-        return found
-
-    def _columns(self, row: Row, width: int) -> list[Line]:
-        size = self.column_width(width)
-        cells = []
-        for label in self.labels:
-            text, style = row.cell(label)
-            cells.append((wrap(text, size), style, is_rtl(text)))
-        found = []
-        for i in range(max(len(parts) for parts, _, _ in cells)):
-            line: Line = []
-            for parts, style, rtl in cells:
-                if line:
-                    line.append((SEPARATOR, "label"))
-                line.append((fit(parts[i] if i < len(parts) else "", size, rtl), style))
-            found.append(line)
+                text, style = row.cell(self.labels[0])
+                rtl = is_rtl(text)
+                space = max(1, width - len(INDENT))
+                row.drawn = (width, [
+                    [(title, row.speaker)],
+                    *([(INDENT, "label"), (fit(part, space, rtl), style)]
+                      for part in wrap(text, space)), []])
+            found += row.drawn[1]
         return found
 
 
 class Screen:
-    def __init__(self, window, session: LiveSession, stacked: bool, note: str,
+    def __init__(self, window, session: LiveSession,
                  history: History | None, source: str, language: str):
         self._window = window
         self._session = session
-        self._note = note
-        self._stacked = stacked
+        self._language = language
         self._begin = time.monotonic()
         self._above = 0  # lines scrolled up from the newest; 0 follows the speech
         self._total = 0
@@ -174,9 +144,6 @@ class Screen:
                  curses.KEY_HOME: self._total, curses.KEY_END: -self._total}
         if key in steps:
             self._above += steps[key]
-        elif key == ord("v"):
-            self._stacked = not self._stacked
-            self._above = 0
         elif key == 12:  # Ctrl+L
             self._window.redrawwin()
 
@@ -195,11 +162,9 @@ class Screen:
     def _draw(self) -> None:
         height, width = self._window.getmaxyx()
         self._window.erase()
-        narrow = self.board.column_width(width) < MIN_COLUMN
-        stacked = self._stacked or narrow
         body = max(1, height - 3)
 
-        lines = self.board.lines(width, stacked)
+        lines = self.board.lines(width)
         if self._above > 0:  # keep showing the same place while text is added
             self._above += len(lines) - self._total
         self._total = len(lines)
@@ -209,14 +174,8 @@ class Screen:
         levels = "  ".join(f"{name} {meter(db, 10)}"
                            for name, db in self._session.levels.items())
         elapsed = clock(time.monotonic() - self._begin)
-        self._put(0, [(fit(f" {state} {elapsed}  {levels}  {self._note}", width), "bar")])
-        if stacked:
-            heading = "  ".join(self.board.heading(x) for x in self.board.labels)
-        else:
-            size = self.board.column_width(width)
-            heading = SEPARATOR.join(fit(self.board.heading(x), size)
-                                     for x in self.board.labels)
-        self._put(1, [(heading, "label")])
+        self._put(0, [(fit(f" {state} {elapsed}  {levels}  {self._language}", width), "bar")])
+        self._put(1, [(self.board.heading(self.board.labels[0]), "label")])
 
         end = len(lines) - self._above
         for y, line in enumerate(lines[max(0, end - body):end], 2):
@@ -228,21 +187,19 @@ class Screen:
             help_text = " q quit now, without the last results"
         else:
             help_text = " q stop   ↑↓ PgUp PgDn scroll   End newest"
-            if not narrow:
-                help_text += f"   v {'columns' if self._stacked else 'one per line'}"
         if self._above:
             help_text += f"   ({self._above} lines below)"
         self._put(height - 1, [(fit(help_text, width), "bar")])
         self._window.refresh()
 
 
-def show(session: LiveSession, stacked: bool, note: str, history: History | None,
-         source: str, language: str) -> tuple[Screen, bool]:
+def show(session: LiveSession, history: History | None, source: str,
+         language: str) -> tuple[Screen, bool]:
     """Run the screen; return it and whether the session finished."""
     locale.setlocale(locale.LC_ALL, "")  # curses needs it to write Persian
 
     def main(window):
-        screen = Screen(window, session, stacked, note, history, source, language)
+        screen = Screen(window, session, history, source, language)
         return screen, screen.run()
 
     return curses.wrapper(main)

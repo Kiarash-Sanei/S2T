@@ -1,21 +1,15 @@
-"""Live pipeline tests with stand-in engines and a loudness-based detector."""
+"""Live pipeline tests with a stand-in engine and a loudness-based detector."""
 
 import itertools
-import json
 import tempfile
 import threading
 import time
-import types
 import unittest
 import wave
 from pathlib import Path
-from unittest import mock
 
 from s2t.capture import RATE, Chunk, Stream, file_stream
-from s2t.engines import Engine, EngineError, Segment, Transcript
-from s2t.engines.faster_whisper import FasterWhisper
-from s2t.engines.vosk import Vosk
-from s2t.engines.whisper_cpp import WhisperCpp
+from s2t.engine import Engine, EngineError, Segment, Transcript
 from s2t.live import LiveSession
 from s2t.segmenter import Segmenter
 
@@ -83,24 +77,25 @@ class Segmenting(unittest.TestCase):
 
 
 class FakeEngine(Engine):
+    name = "fake"
     draft_seconds = 0.3
 
-    def __init__(self, name, delay=0.0, broken=None):
-        self.name, self.delay, self.broken = name, delay, broken
+    def __init__(self, delay=0.0, broken=None):
+        self.delay, self.broken = delay, broken
         self.closed = False
 
-    def problem(self, language=None):
+    def problem(self):
         return "not installed" if self.broken == "problem" else None
 
-    def load(self, language):
+    def load(self):
         if self.broken == "load":
             raise RuntimeError("out of memory")
 
-    def live(self, key, pcm, language, final):
+    def transcribe(self, pcm, language):
         time.sleep(self.delay)
         if self.broken == "run":
             raise RuntimeError("lost")
-        return [Transcript(self.name, "en", [Segment(0, 1, f"{len(pcm)}")])]
+        return Transcript("en", [Segment(0, 1, f"{len(pcm)}")])
 
     def close(self):
         self.closed = True
@@ -121,44 +116,39 @@ class Live(unittest.TestCase):
             out.writeframes(pcm)
         return Stream(name, file_stream(path).command, live=False)
 
-    def run_session(self, engines, streams):
+    def run_session(self, engine, streams):
         results = []
-        with LiveSession(engines, "en", streams, Loudness) as session:
+        with LiveSession(engine, "en", streams, Loudness) as session:
             while (result := session.get(timeout=20)) is not None:
                 results.append(result)
-        self.assertTrue(all(e.closed for e in engines if e.broken != "problem"))
+        self.assertTrue(engine.closed)
         return session, results
 
-    def test_every_engine_gets_the_same_utterances(self):
+    def test_both_speakers_are_transcribed(self):
         speech = sound((LOUD, 1), (QUIET, 1), (LOUD, 1), (QUIET, 1))
         session, results = self.run_session(
-            [FakeEngine("fast"), FakeEngine("slow", 0.2)],
-            [self.stream("Me", speech), self.stream("Them", speech)])
-        self.assertEqual(session.labels, ["fast", "slow"])
-        finals = {n: {(r.utterance, r.speaker, r.text) for r in results
-                      if r.final and r.label == n} for n in session.labels}
-        self.assertEqual(finals["fast"], finals["slow"])
-        self.assertEqual(sorted(s for _, s, _ in finals["fast"]), ["Me", "Me", "Them", "Them"])
+            FakeEngine(), [self.stream("Me", speech), self.stream("Them", speech)])
+        finals = [r for r in results if r.final]
+        self.assertEqual(sorted(r.speaker for r in finals), ["Me", "Me", "Them", "Them"])
+        self.assertEqual({r.label for r in results}, set(session.labels))
+        self.assertTrue(all(r.text and r.language == "en" for r in finals))
 
-    def test_broken_engines_do_not_stop_the_others(self):
-        session, results = self.run_session(
-            [FakeEngine("ok"), FakeEngine("absent", broken="problem"),
-             FakeEngine("big", broken="load"), FakeEngine("bad", broken="run")],
-            [self.stream("Me", sound((LOUD, 1), (QUIET, 1)))])
-        self.assertEqual(session.failed, {"absent": "not installed", "big": "out of memory"})
-        finals = {r.label: r.error for r in results if r.final}
-        self.assertEqual(finals, {"ok": None, "bad": "lost"})
+    def test_failure_on_one_utterance_is_reported(self):
+        _, results = self.run_session(
+            FakeEngine(broken="run"), [self.stream("Me", sound((LOUD, 1), (QUIET, 1)))])
+        self.assertEqual([(r.final, r.error) for r in results], [(True, "lost")])
 
     def test_no_working_engine_is_an_error(self):
-        engine = FakeEngine("big", broken="load")
-        with self.assertRaisesRegex(EngineError, "out of memory"):
-            with LiveSession([engine], "en", [], Loudness):
-                pass
+        for broken, message in (("load", "out of memory"), ("problem", "not installed")):
+            with self.assertRaisesRegex(EngineError, message):
+                with LiveSession(FakeEngine(broken=broken), "en", [], Loudness):
+                    pass
+        self.assertEqual(threading.active_count(), 1)
 
     def test_stop_keeps_what_was_said(self):
         # Speech that never pauses, as from a live device.
         command = ["sh", "-c", "while :; do head -c 3200 /dev/zero | tr '\\0' ' '; sleep .1; done"]
-        with LiveSession([FakeEngine("a")], "en", [Stream("Me", command)], Loudness) as session:
+        with LiveSession(FakeEngine(), "en", [Stream("Me", command)], Loudness) as session:
             draft = session.get(timeout=10)
             self.assertFalse(draft.final)
             session.stop()
@@ -168,62 +158,17 @@ class Live(unittest.TestCase):
 
     def test_lost_device_is_reported_after_the_results(self):
         command = ["sh", "-c", "head -c 32000 /dev/zero | tr '\\0' ' '"]
-        session, results = self.run_session([FakeEngine("a")], [Stream("Me", command)])
+        session, results = self.run_session(FakeEngine(), [Stream("Me", command)])
         self.assertTrue(results[-1].final)
         self.assertIn("stopped", str(session.capture_error))
 
     def test_close_does_not_wait_for_a_backlog(self):
         speech = sound(*[(LOUD, 0.5), (QUIET, 1)] * 20)
-        with LiveSession([FakeEngine("slow", 0.5)], "en", [self.stream("Me", speech)],
-                         Loudness) as session:
+        with LiveSession(FakeEngine(0.5), "en", [self.stream("Me", speech)], Loudness) as session:
             session.get(timeout=10)
             begin = time.monotonic()
         self.assertLess(time.monotonic() - begin, 3)
         self.assertEqual(threading.active_count(), 1)
-
-
-class EngineLive(unittest.TestCase):
-    def test_faster_whisper_chooses_between_english_and_persian(self):
-        engine = FasterWhisper()
-        engine._samples = lambda pcm: pcm
-        engine._model = mock.Mock()
-        engine._model.detect_language.return_value = ("ar", 0.6, [("ar", 0.6), ("fa", 0.3)])
-        engine._model.transcribe.side_effect = lambda audio, language: (
-            [types.SimpleNamespace(start=0, end=1, text=" x ")],
-            types.SimpleNamespace(language=language))
-        found = engine.live(1, b"", None, True)[0]
-        self.assertEqual((found.language, found.text), ("fa", "x"))
-
-    def test_whisper_cpp_retries_other_languages_as_persian(self):
-        engine = WhisperCpp()
-        engine.transcribe = mock.Mock(side_effect=lambda pcm, language: [
-            Transcript("whisper.cpp", language or "arabic")])
-        self.assertEqual(engine.live(1, b"\1\1", None, True)[0].language, "fa")
-        self.assertGreaterEqual(len(engine.transcribe.call_args[0][0]), 32000)
-
-    def test_vosk_continues_drafts_and_restarts_when_audio_was_cut(self):
-        class Recognizer:
-            def __init__(self, model, rate):
-                self.heard = 0
-
-            def AcceptWaveform(self, data):
-                self.heard += len(data)
-
-            def PartialResult(self):
-                return json.dumps({"partial": f"draft {self.heard}"})
-
-            def FinalResult(self):
-                return json.dumps({"text": f"final {self.heard}"})
-
-        engine = Vosk()
-        engine._models = {"en": object()}
-        with mock.patch.dict("sys.modules", vosk=types.SimpleNamespace(KaldiRecognizer=Recognizer)):
-            texts = [engine.live(1, bytes(n), "en", f)[0].text
-                     for n, f in ((8000, False), (20000, False), (24000, True))]
-            self.assertEqual(texts, ["draft 8000", "draft 20000", "final 24000"])
-            engine.live(2, bytes(20000), "en", False)
-            self.assertEqual(engine.live(2, bytes(12000), "en", True)[0].text, "final 12000")
-        self.assertEqual(engine._streams, {})
 
 
 if __name__ == "__main__":
