@@ -32,6 +32,8 @@ headphones with both sources, or the microphone also picks up the speakers.
 Choose what to transcribe (microphone, system audio, both, or a file) and the language,
 then press Start. Each sentence is a row that fills in while you speak.
 
+- To transcribe a file, drop it anywhere on the window. This switches to **File…** and
+  starts right away.
 - To correct a sentence, double-click it or press the pencil. Ctrl+Enter keeps the change
   and Escape drops it. An empty text leaves the sentence out.
 - The transcript at the bottom is made of all sentences. Copy it, or export it as `.srt`

@@ -27,6 +27,7 @@ SOURCES = (("Microphone and system", ("mic", "system")), ("Microphone", ("mic",)
            ("System audio", ("system",)), ("File…", ()))
 SOURCE_NAMES = {"both": "Microphone and system", "mic": "Microphone",
                 "system": "System audio"}  # as saved; a file is saved by its name
+FILE = len(SOURCES) - 1  # its place in the list
 LANGUAGES = (("Auto", None), ("English", "en"), ("فارسی", "fa"))
 
 CSS = """
@@ -41,6 +42,7 @@ CSS = """
 .editor { padding: 8px; border-radius: 8px; background: @view_bg_color;
           box-shadow: inset 0 0 0 1px alpha(currentColor, 0.25); }
 .editor text { background: none; }
+.dropping { box-shadow: inset 0 0 0 3px @accent_bg_color; }
 """
 
 
@@ -270,6 +272,16 @@ class Window(Adw.ApplicationWindow):
         view.add_top_bar(header)
         self.set_content(view)
 
+        # Before the widgets inside, as a text field would insert the file's name.
+        drop = Gtk.DropTarget(actions=Gdk.DragAction.COPY,
+                              propagation_phase=Gtk.PropagationPhase.CAPTURE)
+        drop.set_gtypes([Gdk.FileList])
+        drop.connect("accept", self._on_drag)
+        drop.connect("enter", self._on_drag_enter)
+        drop.connect("leave", lambda _: self._pages.remove_css_class("dropping"))
+        drop.connect("drop", self._on_drop)
+        self.add_controller(drop)
+
         save = Gio.SimpleAction(name="export")
         save.connect("activate", lambda *_: self.export())
         self.add_action(save)
@@ -358,7 +370,7 @@ class Window(Adw.ApplicationWindow):
         self._empty.set_title({"idle": "Ready", "loading": "Loading the speech engine"}.get(
             state, "Listening"))
         self._empty.set_description(
-            "Choose what to transcribe, then press Start." if state == "idle"
+            "Choose what to transcribe, then press Start. Or drop a file here." if state == "idle"
             else "This can take a moment." if state == "loading"
             else "The text appears here as soon as someone speaks.")
         self._refresh_transcript()
@@ -400,12 +412,45 @@ class Window(Adw.ApplicationWindow):
                 path = dialog.open_finish(answer).get_path()
             except GLib.Error:
                 return  # cancelled
-            if path is None:
-                self._alert("Cannot open the file", "Choose a file on this computer.")
-            else:
-                self.start(lambda: [file_stream(path)], Path(path).name)
+            self._open_file(path)
 
         Gtk.FileDialog(title="Choose audio or video").open(self, None, opened)
+
+    def _open_file(self, path: str | None) -> None:
+        if path is None:
+            self._alert("Cannot open the file", "Choose a file on this computer.")
+        else:
+            self.start(lambda: [file_stream(path)], Path(path).name)
+
+    # Dropping a file on the window
+
+    def _on_drag(self, target: Gtk.DropTarget, drop: Gdk.Drop) -> bool:
+        return self.state == "idle" and drop.get_formats().contain_gtype(Gdk.FileList)
+
+    def _on_drag_enter(self, _target, _x: float, _y: float) -> Gdk.DragAction:
+        self._pages.add_css_class("dropping")
+        return Gdk.DragAction.COPY
+
+    def _on_drop(self, _target, files: Gdk.FileList, _x: float, _y: float) -> bool:
+        self._pages.remove_css_class("dropping")
+        files = files.get_files()
+        if self.state != "idle" or not files:
+            return False
+        if len(files) > 1:
+            self._alert("One file at a time", "Drop a single audio or video file.")
+            return False
+        path = files[0].get_path()
+        if path is not None and Path(path).is_dir():
+            self._alert("Cannot open a folder", "Drop a single audio or video file.")
+            return False
+        self._finish_edits()
+
+        def go():
+            self.source.set_selected(FILE)
+            self._open_file(path)
+
+        self._unless_lost("Start over?", "Start over", go)
+        return True
 
     def start(self, make_streams, source: str) -> None:
         language = LANGUAGES[self.language.get_selected()][1]

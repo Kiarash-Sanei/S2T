@@ -8,6 +8,7 @@ import tempfile
 import time
 import unittest
 import warnings
+import wave
 from pathlib import Path
 from unittest import mock
 
@@ -254,6 +255,41 @@ class Desktop(unittest.TestCase):
         self.window.main_button.emit("clicked")
         self.window._confirm.assert_called_once()
         self.assertTrue(self.window.views)
+
+    def drop(self, *paths):
+        from gi.repository import Gdk, Gio
+
+        files = Gdk.FileList.new_from_list([Gio.File.new_for_path(str(p)) for p in paths])
+        return self.window._on_drop(None, files, 0, 0)
+
+    def test_dropped_file_is_transcribed(self):
+        window = self.window
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "گفتار 1.wav"
+            with wave.open(str(path), "wb") as out:
+                out.setnchannels(1)
+                out.setsampwidth(2)
+                out.setframerate(16000)
+                out.writeframes(b"  " * 16000 + bytes(32000))
+            self.assertTrue(self.drop(path))
+            self.assertEqual(window.source.get_selected_item().get_string(), "File…")
+            self.assertFalse(self.drop(path))  # it is busy now
+            self.wait(lambda: window.state == "idle" and window.document)
+            self.assertEqual(self.text(), f"{ENGLISH}\n")
+            self.assertEqual(window.history.sessions()[0].source, path.name)
+
+            window._alert = mock.Mock()
+            self.assertFalse(self.drop(path, path))
+            self.assertFalse(self.drop(folder))
+            self.assertEqual(window._alert.call_count, 2)
+            self.assertEqual(self.text(), f"{ENGLISH}\n")
+
+            # Text that would be lost is asked about first.
+            window._confirm = mock.Mock()
+            window._is_at_risk = lambda: True
+            self.drop(path)
+            window._confirm.assert_called_once()
+            self.assertEqual(window.state, "idle")
 
     def test_problems_are_explained(self):
         self.window._alert = mock.Mock()
